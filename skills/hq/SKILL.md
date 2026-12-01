@@ -439,6 +439,8 @@ hq mem       # how much memory each worker holds, and for what kind of work
 
 When the user asks which worker holds memory, or why the Mac is slow, run
 `hq mem` and show them its table verbatim. The user decides what to stop.
+When memory runs out, the hq daemon alerts the user directly; a 🧠 in the
+sidebar marks the workers that hold the most.
 
 A message to a working agent is queued, not dropped. An orchestrator gets it
 when it goes idle. A worker gets it when it goes idle, or, if it is still

@@ -28,6 +28,7 @@ defmodule Hq.Control.Handler do
   defp do_handle(%{"verb" => "ls"}), do: {:ok, %{"sessions" => Hq.SessionSup.list()}}
 
   defp do_handle(%{"verb" => "mem"}), do: Hq.Mem.snapshot()
+  defp do_handle(%{"verb" => "mem_notify"}), do: Hq.Mem.Watch.test_alert()
 
   defp do_handle(%{"verb" => "send", "args" => %{"to" => to, "from" => from, "body" => body}}) do
     if Hq.Session.alive?(to) do

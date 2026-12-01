@@ -61,7 +61,9 @@ defmodule Hq.CLITest do
 
   test "`hq mem` parses, runs in the daemon and renders a table" do
     assert {"mem", %{}} = Hq.CLI.parse(["mem"])
-    assert {:error, "mem: expected `hq mem`; got 1 argument(s)"} = Hq.CLI.parse(["mem", "x"])
+
+    assert {:error, "mem: expected `hq mem` or `hq mem --notify`; got x"} =
+             Hq.CLI.parse(["mem", "x"])
 
     Application.put_env(:hq, :mem_probe, MemProbe)
     on_exit(fn -> Application.delete_env(:hq, :mem_probe) end)
@@ -118,6 +120,55 @@ defmodule Hq.CLITest do
     text = Hq.CLI.render("mem", result)
     assert text =~ ~r/worker-b\s+working\s+1.2 GB\s+build 1.0 GB · agent 200 MB/
     assert text =~ "Not workers: <1 MB"
+  end
+
+  test "`hq mem --notify` runs the watcher's alert as a test and says what it sent", %{
+    root: root
+  } do
+    assert {"mem_notify", %{}} = Hq.CLI.parse(["mem", "--notify"])
+
+    assert {:error, %{"message" => "the memory watcher is not running"}} =
+             Hq.CLI.request("mem_notify", %{})
+
+    me = self()
+
+    start_supervised!(
+      {Hq.Mem.Watch,
+       interval_ms: 3_600_000,
+       log: Path.join(root, "mem.log"),
+       tokens_file: Path.join(root, "mem-tokens.json"),
+       clear: fn panes -> send(me, {:cleared, panes}) end,
+       alert: fn reason ->
+         send(me, {:alert, reason})
+
+         %{
+           "title" => "Memory alert (test)",
+           "body" => "worker-b 1.2 GB\nNot workers 3.0 GB. Details: hq mem",
+           "panes" => ["w6:p1"]
+         }
+       end}
+    )
+
+    assert {:ok, result} = Hq.CLI.request("mem_notify", %{})
+    assert_received {:alert, :test}
+
+    assert Hq.CLI.render("mem_notify", result) ==
+             "Sent: Memory alert (test)\nworker-b 1.2 GB\nNot workers 3.0 GB. Details: hq mem\n" <>
+               "Sidebar: 🧠 on 1 worker(s) for about a minute."
+  end
+
+  test "`hq mem --notify` says so when the notification or a token failed" do
+    failed = %{
+      "title" => "Memory alert (test)",
+      "body" => "b",
+      "notify_error" => "osascript: execution error",
+      "panes" => [],
+      "token_errors" => ["herdr: pane not found", "herdr: pane not found"]
+    }
+
+    assert Hq.CLI.render("mem_notify", failed) ==
+             "Not sent (osascript: execution error): Memory alert (test)\nb\n" <>
+               "Sidebar token failed on 2 pane(s): herdr: pane not found"
   end
 
   test "argv parsing handles spawn flags" do

@@ -73,7 +73,7 @@ defmodule Hq.Sidebar.SetupTest do
 
     toml = File.read!(ctx.herdr)
     assert toml =~ "[ui.sidebar.agents]"
-    assert toml =~ ~s({ token = "$ctx", dim = true }, { token = "$activity" })
+    assert toml =~ ~s({ token = "$ctx", dim = true }, { token = "$activity" }, { token = "$mem" })
     assert "server reload-config" in calls(ctx.root)
 
     # A file that did not exist has nothing to back up.
@@ -158,6 +158,36 @@ defmodule Hq.Sidebar.SetupTest do
     assert File.read!(ctx.herdr) == own
     assert out =~ "keeps your own [ui.sidebar.agents] rows"
     assert backups(ctx.herdr) == []
+  end
+
+  test "the row an earlier hq added gets the memory token, and nothing else changes", ctx do
+    old_row =
+      ~s(rows = [["state_icon", "machine", "workspace", "tab"], ) <>
+        ~s([{ token = "$ctx", dim = true }, { token = "$activity" }, "agent"]])
+
+    before =
+      "onboarding = false\n\n[ui.sidebar.agents]\n#{old_row}\n\n[ui.toast]\ndelivery = \"herdr\"\n"
+
+    File.mkdir_p!(Path.dirname(ctx.herdr))
+    File.write!(ctx.herdr, before)
+
+    assert {out, 0} = setup_sh(ctx.env)
+    assert out =~ "added the memory token to the sidebar rows"
+
+    assert File.read!(ctx.herdr) ==
+             String.replace(
+               before,
+               ~s({ token = "$activity" }, "agent"),
+               ~s({ token = "$activity" }, { token = "$mem" }, "agent")
+             )
+
+    assert [backup] = backups(ctx.herdr)
+    assert File.read!(backup) == before
+    assert "server reload-config" in calls(ctx.root)
+
+    # And a second run leaves it as it is.
+    assert {out, 0} = setup_sh(ctx.env)
+    assert out =~ "Herdr sidebar rows already set up"
   end
 
   test "other Herdr settings are kept when the rows are added", ctx do

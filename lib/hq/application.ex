@@ -17,9 +17,17 @@ defmodule Hq.Application do
         Hq.SessionSup,
         Hq.Roster,
         Hq.Control
-      ]
+      ] ++ mem_watch()
     else
       []
+    end
+  end
+
+  # The memory watcher reads macOS counters, so it runs only on macOS.
+  defp mem_watch do
+    case :os.type() do
+      {:unix, :darwin} -> [Hq.Mem.Watch]
+      _ -> []
     end
   end
 end

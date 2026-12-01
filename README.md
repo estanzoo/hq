@@ -21,7 +21,8 @@ messaging never stalls on an approval dialog. It also sets up the sidebar
 ## Sidebar
 
 Herdr's agent sidebar can show, for each Claude Code session, how full its
-context is and what it is doing:
+context is and what it is doing, and during a memory alert how much memory
+it holds:
 
 ```
 ● worker-a
@@ -29,7 +30,7 @@ context is and what it is doing:
 ● worker-b
   ▰▱▱▱▱ 12% · 📝 9m · worker-b     coding time: the current turn has run for 9 minutes
 ● worker-c
-  ▰▱▱▱▱ 29% · worker-c             idle
+  ▰▱▱▱▱ 29% · 🧠 4.4 GB · worker-c memory alert (see "Memory alert")
 ```
 
 - `sidebar/statusline.sh` is a Claude Code status line. It reports the
@@ -58,8 +59,9 @@ run again:
   hook from another checkout of hq is replaced. A `statusLine` of your own is
   kept, with a note; the context bar then does not show.
 - In Herdr's config file, it adds the `[ui.sidebar.agents]` rows if the file
-  has none, and reloads Herdr. Rows of your own are kept, with a note that
-  shows the row to add. If `herdr config check` rejects the result, the file
+  has none, and reloads Herdr. The row an earlier hq added gets the memory
+  token (`$mem`). Rows of your own are kept, with a note that shows the row
+  to add. If `herdr config check` rejects the result, the file
   is put back.
 - It backs up each file it changes as `<file>.bak-hq-<time>`.
 
@@ -85,6 +87,7 @@ hq spawn <name> [flags]         create a supervised agent
 hq send <name> "<message>"      queue a message; delivered when idle
 hq ls                           live sessions, status, mailbox depth
 hq mem                          memory of each worker and what it is for
+hq mem --notify                 send the memory alert now, as a test
 hq inbox                        what is queued for this pane
 hq release <name>               stop supervising (does not kill the agent)
 hq cleanup [flags]              close this orchestrator's worker panes and
@@ -172,6 +175,33 @@ The rest is under "Not workers". Container memory is taken off Docker's
 virtual machine, so it counts once. Nothing in these rules is specific to
 one repository. macOS only for now; the table still comes back, with a
 note, when a probe (for example `docker stats`) does not answer in 25 s.
+
+### Memory alert
+
+The daemon checks memory every 10 s. When macOS reports memory pressure
+*critical*, processes are at risk of getting stuck, and hq alerts you:
+
+- a macOS notification with the 3 workers that hold the most memory and
+  the total of everything that is not a worker;
+- 🧠 and the worker's memory in the sidebar, on each worker with 1 GB or
+  more.
+
+The alert repeats every 10 minutes while pressure stays critical. One
+minute below critical ends it and clears the sidebar tokens; no "all clear"
+notification comes. Only you get the alert: orchestrators get no mail.
+High use alone gives no alert, because macOS fills memory on purpose.
+
+The notification comes from `osascript`, so it shows as Script Editor. If
+none shows, allow notifications for Script Editor in System Settings.
+`hq mem --notify` sends the alert at once, as a test; its sidebar tokens go
+after about a minute.
+
+Each check adds one line to `~/.hq/mem.log`: pressure, the share of memory
+macOS counts as free, swap in use, swap-in and swap-out rates, and how long
+the check took. The log keeps one older file, `mem.log.1`, at 10 MB each.
+A second rule, pressure *warn* with more than 100 MB/s of swap for 2
+minutes, is only logged for now (`would_alert`), until the log shows a
+good limit.
 
 ## How it works
 

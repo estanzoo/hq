@@ -56,9 +56,10 @@ defmodule Hq.CLI do
 
   def parse(["ls"]), do: {"ls", %{}}
   def parse(["mem"]), do: {"mem", %{}}
+  def parse(["mem", "--notify"]), do: {"mem_notify", %{}}
 
   def parse(["mem" | rest]) do
-    {:error, "mem: expected `hq mem`; got #{length(rest)} argument(s)"}
+    {:error, "mem: expected `hq mem` or `hq mem --notify`; got #{Enum.join(rest, " ")}"}
   end
 
   def parse(["inbox"]), do: {"inbox", %{}}
@@ -782,6 +783,31 @@ defmodule Hq.CLI do
   def render("cleanup", result), do: Hq.Cleanup.render(result)
   def render("mem", result), do: Hq.Mem.render(result)
 
+  def render("mem_notify", result) do
+    sent =
+      case result["notify_error"] do
+        nil -> "Sent: #{result["title"]}"
+        error -> "Not sent (#{error}): #{result["title"]}"
+      end
+
+    errors = result["token_errors"] || []
+
+    tokens =
+      case {result["panes"] || [], errors} do
+        {[], []} -> ["No live worker has 1 GB or more, so no sidebar token was set."]
+        {[], _} -> []
+        {panes, _} -> ["Sidebar: 🧠 on #{length(panes)} worker(s) for about a minute."]
+      end
+
+    failed =
+      case errors do
+        [] -> []
+        [first | _] -> ["Sidebar token failed on #{length(errors)} pane(s): #{first}"]
+      end
+
+    Enum.join([sent, result["body"]] ++ tokens ++ failed, "\n")
+  end
+
   def render(_verb, result), do: JSON.encode!(result)
 
   # A busy session comes back from `Hq.SessionSup.list/0` with
@@ -831,6 +857,7 @@ defmodule Hq.CLI do
       hq ls                           live sessions, status, mailbox depth, parent
       hq mem                          memory of each worker and what it is for,
                                       the rest under "Not workers"
+      hq mem --notify                 send the memory alert now, as a test
       hq inbox                        what is queued for this pane
       hq release <name>               stop supervising (does not kill the agent)
       hq cleanup [flags]              end of a feature: close this orchestrator's

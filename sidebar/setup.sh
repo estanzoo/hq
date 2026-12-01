@@ -8,9 +8,10 @@
 #   checkout of hq is replaced. A statusLine of your own is kept, with a note:
 #   the context bar then does not show.
 # - Herdr's config file ($HERDR_CONFIG_PATH, or the one `herdr --help` names):
-#   gets the agent rows with $ctx and $activity if it has no
-#   [ui.sidebar.agents] yet. Rows of your own are kept, with a note. If
-#   `herdr config check` rejects the result, the file is put back.
+#   gets the agent rows with $ctx, $activity and $mem if it has no
+#   [ui.sidebar.agents] yet. The row that an earlier hq added gets $mem
+#   added. Rows of your own are kept, with a note. If `herdr config check`
+#   rejects the result, the file is put back.
 #
 # Each file is backed up as <file>.bak-hq-<time> before it changes. Needs jq.
 set -euo pipefail
@@ -97,28 +98,40 @@ claude_settings() {
 # ---- Herdr config -----------------------------------------------------------
 
 herdr_rows() {
-  local file row backup
+  local file row old_row backup tmp done_text
   file="${HERDR_CONFIG_PATH:-}"
   if [ -z "$file" ] && command -v herdr >/dev/null 2>&1; then
     file=$(herdr --help 2>/dev/null | sed -n 's/^Config: *//p' | head -1)
   fi
   file="${file:-$HOME/.config/herdr/config.toml}"
-  row='rows = [["state_icon", "machine", "workspace", "tab"], [{ token = "$ctx", dim = true }, { token = "$activity" }, "agent"]]'
+  row='rows = [["state_icon", "machine", "workspace", "tab"], [{ token = "$ctx", dim = true }, { token = "$activity" }, { token = "$mem" }, "agent"]]'
+  # The row that earlier versions of hq added, before the memory token.
+  old_row='rows = [["state_icon", "machine", "workspace", "tab"], [{ token = "$ctx", dim = true }, { token = "$activity" }, "agent"]]'
 
   if grep -q '^[[:space:]]*\[ui\.sidebar\.agents\][[:space:]]*$' "$file" 2>/dev/null; then
-    if grep -qF '"$ctx"' "$file" && grep -qF '"$activity"' "$file"; then
+    if grep -qF '"$ctx"' "$file" && grep -qF '"$activity"' "$file" && grep -qF '"$mem"' "$file"; then
       say "Herdr sidebar rows already set up ($file)"
-    else
-      note "$file keeps your own [ui.sidebar.agents] rows. To show context use and"
-      note "  activity, add { token = \"\$ctx\", dim = true } and { token = \"\$activity\" } to a row, for example:"
-      note "  $row"
+      return
     fi
-    return
+    if ! grep -qxF "$old_row" "$file"; then
+      note "$file keeps your own [ui.sidebar.agents] rows. To show context use,"
+      note "  activity and memory alerts, add { token = \"\$ctx\", dim = true }, { token = \"\$activity\" }"
+      note "  and { token = \"\$mem\" } to a row, for example:"
+      note "  $row"
+      return
+    fi
+    # hq's own earlier row: add the memory token to it, and change nothing else.
+    tmp="$file.tmp-hq-$stamp"
+    awk -v old="$old_row" -v new="$row" '$0 == old { print new; next } { print }' "$file" > "$tmp"
+    cp -p "$file" "$file.bak-hq-$stamp"
+    replace "$tmp" "$file"
+    done_text="added the memory token to the sidebar rows in"
+  else
+    mkdir -p "$(dirname "$file")"
+    if [ -f "$file" ]; then cp -p "$file" "$file.bak-hq-$stamp"; fi
+    printf '\n# Added by hq (README, "Sidebar"): context use, activity and memory alerts of each agent.\n[ui.sidebar.agents]\n%s\n' "$row" >> "$file"
+    done_text="added the sidebar rows to"
   fi
-
-  mkdir -p "$(dirname "$file")"
-  if [ -f "$file" ]; then cp -p "$file" "$file.bak-hq-$stamp"; fi
-  printf '\n# Added by hq (README, "Sidebar"): context use and activity of each agent.\n[ui.sidebar.agents]\n%s\n' "$row" >> "$file"
 
   if command -v herdr >/dev/null 2>&1 && ! HERDR_CONFIG_PATH="$file" herdr config check >/dev/null 2>&1; then
     if [ -f "$file.bak-hq-$stamp" ]; then replace "$file.bak-hq-$stamp" "$file"; else rm -f "$file"; fi
@@ -130,7 +143,7 @@ herdr_rows() {
 
   backup=""
   if [ -f "$file.bak-hq-$stamp" ]; then backup=" (backup: $file.bak-hq-$stamp)"; fi
-  say "added the sidebar rows to $file$backup"
+  say "$done_text $file$backup"
   # A running Herdr server shows them at once; otherwise they apply when it starts.
   if command -v herdr >/dev/null 2>&1; then herdr server reload-config >/dev/null 2>&1 || true; fi
 }

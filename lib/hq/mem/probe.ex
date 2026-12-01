@@ -228,6 +228,82 @@ defmodule Hq.Mem.Probe do
     end
   end
 
+  @sample_timeout_ms 5_000
+
+  @doc """
+  The quick reads the memory watcher takes every few seconds: two commands,
+  each with a time limit of 5 s. A value that is not read is nil.
+
+  - `pressure`: "normal", "warn" or "critical";
+  - `free_pct`: the share of memory that macOS counts as free;
+  - `swap_used`: bytes of swap in use;
+  - `vm`: the page size and the swap-in and swap-out counters, for a rate.
+  """
+  @spec sample() :: map()
+  def sample do
+    names = ["kern.memorystatus_vm_pressure_level", "kern.memorystatus_level", "vm.swapusage"]
+
+    # sysctl exits non-zero when one name is unknown, but still prints the
+    # others, so its output is read either way.
+    sys =
+      case timed_cmd("sysctl", names) do
+        {_, out} when is_binary(out) -> parse_sysctl(out)
+        _ -> %{}
+      end
+
+    vm =
+      case timed_cmd("vm_stat", []) do
+        {:ok, out} -> parse_vm_stat(out)
+        _ -> nil
+      end
+
+    %{
+      pressure: sys[:pressure],
+      free_pct: sys[:free_pct],
+      swap_used: sys[:swap_used],
+      vm: vm
+    }
+  end
+
+  defp timed_cmd(bin, args) do
+    task =
+      Task.async(fn ->
+        try do
+          cmd(bin, args)
+        catch
+          kind, reason -> {:error, Exception.format_banner(kind, reason)}
+        end
+      end)
+
+    case Task.yield(task, @sample_timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      _ -> {:error, :timeout}
+    end
+  end
+
+  @doc "`sysctl` (without -n) for the names `sample/0` reads: one `name: value` per line."
+  @spec parse_sysctl(String.t()) :: map()
+  def parse_sysctl(out) do
+    for line <- String.split(out, "\n", trim: true),
+        [name, value] <- [String.split(line, ": ", parts: 2)],
+        reduce: %{} do
+      acc ->
+        case name do
+          "kern.memorystatus_vm_pressure_level" -> Map.put(acc, :pressure, parse_pressure(value))
+          "kern.memorystatus_level" -> Map.put(acc, :free_pct, int_or_nil(value))
+          "vm.swapusage" -> Map.put(acc, :swap_used, parse_swapusage(value))
+          _ -> acc
+        end
+    end
+  end
+
+  defp int_or_nil(text) do
+    case Integer.parse(String.trim(text)) do
+      {n, ""} -> n
+      _ -> nil
+    end
+  end
+
   # No docker on PATH means no containers to count, not a missing measure.
   defp containers do
     if System.find_executable("docker") do

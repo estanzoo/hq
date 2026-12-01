@@ -23,6 +23,28 @@ defmodule Hq.Mem.ProbeTest do
     assert Probe.parse_swapusage("nothing here") == nil
   end
 
+  test "sysctl: the watcher's quick sample, also when one name is unknown" do
+    out = """
+    kern.memorystatus_vm_pressure_level: 2
+    kern.memorystatus_level: 34
+    vm.swapusage: total = 15360.00M  used = 14159.56M  free = 1200.44M  (encrypted)
+    """
+
+    assert Probe.parse_sysctl(out) == %{
+             pressure: "warn",
+             free_pct: 34,
+             swap_used: round(14159.56 * @mib)
+           }
+
+    out = """
+    kern.memorystatus_vm_pressure_level: 4
+    sysctl: unknown oid 'kern.memorystatus_level'
+    vm.swapusage: total = 0.00M  used = 0.00M  free = 0.00M
+    """
+
+    assert Probe.parse_sysctl(out) == %{pressure: "critical", swap_used: 0}
+  end
+
   test "vm_stat page size and swap counters" do
     out = """
     Mach Virtual Memory Statistics: (page size of 16384 bytes)
