@@ -827,6 +827,24 @@ defmodule Hq.CLITest do
     assert line =~ ~r/\s-\s/
   end
 
+  # `~s` reads a binary as Latin-1 bytes, so "…" (3 bytes in UTF-8) came out
+  # as "â¦" and a non-ASCII name was padded by bytes, not by characters.
+  test "ls keeps Unicode intact: the shortened path and the padding" do
+    session = %{
+      "name" => "wörker",
+      "pane_id" => "w1:p1",
+      "cwd" => "/Users/me/Documents/repo/.worktree/a-long-worker-name/app",
+      "status" => "idle",
+      "spawned_by" => "boss",
+      "mailbox" => 0
+    }
+
+    line = Hq.CLI.render("ls", %{"sessions" => [session]})
+    assert line =~ "/Users/me/Documents…ong-worker-name/app"
+    refute line =~ "â"
+    assert String.starts_with?(line, "wörker" <> String.duplicate(" ", 15) <> "idle")
+  end
+
   test "ls with no sessions" do
     assert Hq.CLI.render("ls", %{"sessions" => []}) == "no live sessions"
   end

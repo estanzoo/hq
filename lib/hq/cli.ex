@@ -759,7 +759,9 @@ defmodule Hq.CLI do
 
   def render("ls", %{"sessions" => sessions}) do
     Enum.map_join(sessions, "\n", fn s ->
-      :io_lib.format("~-20s ~-8s mail:~-3s ~-14s ~s", [
+      # `~ts`, not `~s`: `~s` reads a binary as Latin-1 bytes, so any
+      # non-ASCII text (the "…" of a shortened path) came out encoded twice.
+      :io_lib.format("~-20ts ~-8ts mail:~-3ts ~-14ts ~ts", [
         s["name"],
         s["status"],
         mailbox_label(s["mailbox"]),
