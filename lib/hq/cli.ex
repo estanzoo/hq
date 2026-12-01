@@ -55,6 +55,12 @@ defmodule Hq.CLI do
   end
 
   def parse(["ls"]), do: {"ls", %{}}
+  def parse(["mem"]), do: {"mem", %{}}
+
+  def parse(["mem" | rest]) do
+    {:error, "mem: expected `hq mem`; got #{length(rest)} argument(s)"}
+  end
+
   def parse(["inbox"]), do: {"inbox", %{}}
 
   # I3: `hq inbox worker-a` used to silently return the CALLER's own inbox
@@ -772,6 +778,7 @@ defmodule Hq.CLI do
   end
 
   def render("cleanup", result), do: Hq.Cleanup.render(result)
+  def render("mem", result), do: Hq.Mem.render(result)
 
   def render(_verb, result), do: JSON.encode!(result)
 
@@ -820,6 +827,8 @@ defmodule Hq.CLI do
           --task "<text>" --permissive
       hq send <name> "<message>"      queue a message; delivered when idle
       hq ls                           live sessions, status, mailbox depth, parent
+      hq mem                          memory of each worker and what it is for,
+                                      the rest under "Not workers"
       hq inbox                        what is queued for this pane
       hq release <name>               stop supervising (does not kill the agent)
       hq cleanup [flags]              end of a feature: close this orchestrator's

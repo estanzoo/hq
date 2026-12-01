@@ -84,6 +84,7 @@ hq spawn <name> [flags]         create a supervised agent
     --task "<text>" --permissive
 hq send <name> "<message>"      queue a message; delivered when idle
 hq ls                           live sessions, status, mailbox depth
+hq mem                          memory of each worker and what it is for
 hq inbox                        what is queued for this pane
 hq release <name>               stop supervising (does not kill the agent)
 hq cleanup [flags]              close this orchestrator's worker panes and
@@ -130,6 +131,47 @@ from before the record existed, and marks them as matched by name only.
 
 The `skills/hq/` directory installs as a Claude Code skill so an orchestrating
 session can read the workflow itself — see `skills/hq/SKILL.md`.
+
+## Memory
+
+`hq mem` shows how much memory each worker holds and for what kind of work,
+so you can choose what to stop when the Mac runs short:
+
+```
+Memory: pressure warn · swap 15.1 GB used · swapping 264 MB/s
+
+WORKER      STATE     MEMORY   WORK
+worker-a    working   5.3 GB   build 2.7 GB · tests 2.3 GB · agent 303 MB
+worker-b    no agent  1.9 GB   containers: dev, db 1.9 GB
+repo        shared    184 MB   containers: db, proxy 184 MB
++ 3 leftovers under 50 MB: old-1, old-2, old-3
+
+Not workers: 37.0 GB   simulator 9.0 GB · web pages (WebKit) 5.7 GB · …
+```
+
+Memory is the number Activity Monitor shows. It counts compressed and
+swapped-out memory at its full size, so under pressure the totals can add up
+to more than the Mac's RAM.
+Each process and running container gets one owner, by the first rule that
+fits:
+
+1. It runs under the agent's pane: the shell, Claude and what they start.
+2. Its folder is in a linked worktree, or, for a container, its Compose
+   project folder is in any checkout. A checkout belongs to the one live
+   agent working in it (several make it *shared*), else to the worker
+   `hq spawn` recorded for it or the live agent with its folder name, else
+   to nobody (*no agent*). A removed folder gives a *folder gone* line.
+   Processes in a main checkout are not counted by folder: editors and
+   other tools of the person start there too.
+3. It is a build or test process with files open in a linked worktree: the
+   worktree with the most of them. An idle build daemon leaves the
+   worktree's folder but keeps its files open.
+4. It takes the owner of the nearest process above it.
+
+The rest is under "Not workers". Container memory is taken off Docker's
+virtual machine, so it counts once. Nothing in these rules is specific to
+one repository. macOS only for now; the table still comes back, with a
+note, when a probe (for example `docker stats`) does not answer in 25 s.
 
 ## How it works
 

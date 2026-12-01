@@ -434,7 +434,11 @@ What it will and will not do:
 hq send ca-ingress-3 "the schema is frozen: users.id is uuid"
 hq ls        # who is live, their status, how much mail is queued
 hq inbox     # what is queued for you
+hq mem       # how much memory each worker holds, and for what kind of work
 ```
+
+When the user asks which worker holds memory, or why the Mac is slow, run
+`hq mem` and show them its table verbatim. The user decides what to stop.
 
 A message to a working agent is queued, not dropped. An orchestrator gets it
 when it goes idle. A worker gets it when it goes idle, or, if it is still

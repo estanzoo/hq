@@ -36,6 +36,90 @@ defmodule Hq.CLITest do
              Hq.CLI.parse(["send", "worker-b", "hello there"])
   end
 
+  defmodule MemProbe do
+    def collect do
+      {:ok,
+       %{
+         system: %{pressure: "warn", swap_used: 1024 * 1024 * 1024, swap_rate: 0},
+         processes: [
+           %{
+             pid: 50,
+             ppid: 1,
+             comm: "/Applications/Safari.app/Contents/MacOS/Safari",
+             args: "Safari",
+             mem: 300 * 1024 * 1024
+           }
+         ],
+         cwds: %{},
+         containers: [],
+         notes: []
+       }}
+    end
+
+    def open_files(_), do: %{}
+  end
+
+  test "`hq mem` parses, runs in the daemon and renders a table" do
+    assert {"mem", %{}} = Hq.CLI.parse(["mem"])
+    assert {:error, "mem: expected `hq mem`; got 1 argument(s)"} = Hq.CLI.parse(["mem", "x"])
+
+    Application.put_env(:hq, :mem_probe, MemProbe)
+    on_exit(fn -> Application.delete_env(:hq, :mem_probe) end)
+
+    assert {:ok, result} = Hq.CLI.request("mem", %{})
+    text = Hq.CLI.render("mem", result)
+    assert text =~ "Memory: pressure warn · swap 1.0 GB used"
+    assert text =~ "Not workers: 300 MB   Safari 300 MB"
+  end
+
+  defmodule MemTreeProbe do
+    @mib 1024 * 1024
+
+    def collect do
+      {:ok,
+       %{
+         system: %{pressure: "critical", swap_used: 0, swap_rate: 0},
+         processes: [
+           %{pid: 60, ppid: 1, comm: "-zsh", args: "-zsh", mem: 4 * @mib},
+           %{pid: 61, ppid: 60, comm: "claude", args: "claude", mem: 200 * @mib},
+           %{
+             pid: 62,
+             ppid: 61,
+             comm: "java",
+             args: "java org.gradle.wrapper.GradleWrapperMain build",
+             mem: 1024 * @mib
+           }
+         ],
+         cwds: %{},
+         containers: [],
+         notes: []
+       }}
+    end
+
+    def open_files(_), do: %{}
+  end
+
+  test "`hq mem` names each live worker, its state and its pane's processes", %{fake: fake} do
+    {:ok, _} = Hq.Roster.adopt("worker-b", "w6:p1")
+
+    FakeHerdr.stub(fake, "pane.process_info", %{
+      "type" => "pane_process_info",
+      "process_info" => %{
+        "pane_id" => "w6:p1",
+        "shell_pid" => 60,
+        "foreground_processes" => [%{"pid" => 61, "argv0" => "claude", "cwd" => "/nowhere"}]
+      }
+    })
+
+    Application.put_env(:hq, :mem_probe, MemTreeProbe)
+    on_exit(fn -> Application.delete_env(:hq, :mem_probe) end)
+
+    assert {:ok, result} = Hq.CLI.request("mem", %{})
+    text = Hq.CLI.render("mem", result)
+    assert text =~ ~r/worker-b\s+working\s+1.2 GB\s+build 1.0 GB · agent 200 MB/
+    assert text =~ "Not workers: <1 MB"
+  end
+
   test "argv parsing handles spawn flags" do
     {verb, args} =
       Hq.CLI.parse(["spawn", "worker-a", "--worktree", "--permissive", "--task", "do it"])
