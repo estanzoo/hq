@@ -403,13 +403,18 @@ hq cleanup          # a DRY RUN: prints the plan, changes nothing
 2. Wait for the user's go-ahead.
 3. Then run `hq cleanup --yes` and show the user that output too.
 
-Never add `--yes`, `--include-unrecorded` or `--keep` on your own initiative;
-pass each only when the user asks for it:
+Never add `--yes`, `--include-unrecorded`, `--strays` or `--keep` on your
+own initiative; pass each only when the user asks for it:
 
 - `--keep <worker-or-dir>` protects something extra (repeatable).
 - `--include-unrecorded` also considers `.worktree/<your-name>-*` worktrees
   from runs older than hq's spawn record. They are matched by name only, so
   they are marked as such in the plan for the user to check.
+- `--strays` also plans for leftover processes and containers of worktrees
+  that no worker of yours covers.
+
+The plan also lists the processes and containers your retired workers leave
+running. For now that part is a plan only: hq stops none of them.
 
 What it will and will not do:
 

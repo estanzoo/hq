@@ -143,8 +143,9 @@ defmodule Hq.Mem.ProbeTest do
 
   test "docker ps: Compose labels, and containers without them" do
     out =
-      "20db434af14d\tapp-web-ca-dev-1\tapp-web-ca\tdev\t/Users/me/repo/.worktree/ca/app-web\n" <>
-        "e1da4f1714e2\tapp-agent-39bade74\t\t\t\n"
+      "20db434af14d\tapp-web-ca-dev-1\tapp-web-ca\tdev\t/Users/me/repo/.worktree/ca/app-web\t" <>
+        "0.0.0.0:5576->5576/tcp, [::]:5576->5576/tcp\n" <>
+        "e1da4f1714e2\tapp-agent-39bade74\t\t\t\t\n"
 
     assert Probe.parse_docker_ps(out) == [
              %{
@@ -152,16 +153,58 @@ defmodule Hq.Mem.ProbeTest do
                name: "app-web-ca-dev-1",
                project: "app-web-ca",
                service: "dev",
-               working_dir: "/Users/me/repo/.worktree/ca/app-web"
+               working_dir: "/Users/me/repo/.worktree/ca/app-web",
+               ports: [5576]
              },
              %{
                id: "e1da4f1714e2",
                name: "app-agent-39bade74",
                project: nil,
                service: nil,
-               working_dir: nil
+               working_dir: nil,
+               ports: []
              }
            ]
+  end
+
+  test "docker ps ports: published host ports, ranges, and a part it cannot read" do
+    assert Probe.parse_ports("0.0.0.0:54892->5432/tcp, [::]:54892->5432/tcp") == [54892]
+    assert Probe.parse_ports("0.0.0.0:8000-8002->8000-8002/tcp") == [8000, 8001, 8002]
+    # Exposed only: no host port.
+    assert Probe.parse_ports("5432/tcp") == []
+    assert Probe.parse_ports("") == []
+    assert Probe.parse_ports("odd->5432/tcp") == :unknown
+  end
+
+  test "lsof TCP: listening ports and established connections, with their direction" do
+    out = """
+    p28698
+    f20
+    n127.0.0.1:64909->127.0.0.1:54321
+    TST=ESTABLISHED
+    TQR=0
+    f130
+    n127.0.0.1:54321->127.0.0.1:64909
+    TST=ESTABLISHED
+    f131
+    n*:11434
+    TST=LISTEN
+    p640
+    f10
+    n[::1]:7000
+    TST=LISTEN
+    f11
+    n*:7000
+    TST=LISTEN
+    """
+
+    assert Probe.parse_lsof_tcp(out) == %{
+             listen: %{28698 => [11434], 640 => [7000]},
+             conns: [
+               %{pid: 28698, local_port: 64909, remote_host: "127.0.0.1", remote_port: 54321},
+               %{pid: 28698, local_port: 54321, remote_host: "127.0.0.1", remote_port: 64909}
+             ]
+           }
   end
 
   test "docker stats: memory in use, in its own units" do

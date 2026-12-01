@@ -92,7 +92,7 @@ hq inbox                        what is queued for this pane
 hq release <name>               stop supervising (does not kill the agent)
 hq cleanup [flags]              close this orchestrator's worker panes and
                                 remove their worktrees (DRY RUN unless --yes)
-    --yes --keep <worker-or-dir> --include-unrecorded
+    --yes --keep <worker-or-dir> --include-unrecorded --strays
 hq stop                         stop the daemon (safe; never pkill/killall)
 hq restart                      stop the daemon, then start a fresh one
 hq daemon                       run the daemon in the foreground
@@ -131,6 +131,42 @@ branch, and it removes worktrees only with plain `git worktree remove`
 If Herdr cannot be reached, nothing is closed and nothing is removed.
 `--include-unrecorded` also considers `.worktree/<orchestrator>-*` worktrees
 from before the record existed, and marks them as matched by name only.
+
+The plan also lists the processes and containers that each retired worker
+leaves running after its pane closes: a build daemon, a dev server, the
+worker's own Compose project. **For now this is a plan only: hq stops none
+of them.** A worker counts as retired when its pane closes (or is gone) and
+its worktree is removed, or kept only because it is dirty, locked, detached
+or pushed. A process belongs to it when its folder is in the worktree, or
+when it is a build or test process with the most of its open files there,
+as in `hq mem`. Every rule is general, and every fact that hq cannot read
+keeps the item. Nothing of a worktree is stopped while a Claude session that is
+not under the worker's pane works in it: someone still uses it. An item is
+not stopped when:
+
+- it is the hq daemon, or a parent of the daemon or of a Claude session
+  (Herdr, a terminal app), or a Claude session itself;
+- it was started by a process that keeps running (an editor, a terminal);
+- a process that keeps running has a connection to one of its ports. A
+  connection through Docker counts, because it can be another container;
+  for a Compose project, the plan then shows the command to stop it by
+  hand.
+
+A build daemon that also serves other worktrees is kept only while a build
+is connected to it. An idle one stops, and the next build starts a new
+one. The plan shows the other checkouts where it has files open.
+
+A Compose project belongs to the worker when all its containers started in
+the worktree, and its name is made from the worktree's name (the folder's
+default name joined with it, as per-checkout `.env` files do). A project
+with its folder's default name is the same in every checkout, so it can run
+only once on the machine and others may share it: it is kept.
+
+`--strays` also plans for leftover worktrees that no worker of yours
+covers. A leftover counts only when hq recorded it for an orchestrator that
+is gone, or it is named after you. Every other leftover (named after
+another orchestrator, recorded for a live one or for no orchestrator, or
+with no record) is shown as "not sure" and never stopped.
 
 The `skills/hq/` directory installs as a Claude Code skill so an orchestrating
 session can read the workflow itself — see `skills/hq/SKILL.md`.

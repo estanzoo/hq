@@ -756,8 +756,12 @@ defmodule Hq.CleanupTest do
     end
 
     test "dry run unless --yes" do
-      assert {"cleanup", %{"yes" => false, "keep" => [], "include_unrecorded" => false}} =
+      assert {"cleanup",
+              %{"yes" => false, "keep" => [], "include_unrecorded" => false, "strays" => false}} =
                Hq.CLI.parse(["cleanup"])
+
+      assert {"cleanup", %{"strays" => true, "yes" => false}} =
+               Hq.CLI.parse(["cleanup", "--strays"])
     end
 
     test "a typo'd flag or stray argument is an error, not silently dropped" do
@@ -798,5 +802,124 @@ defmodule Hq.CleanupTest do
         {:cont, false}
       end
     end)
+  end
+
+  # -- processes and containers (plan only) -------------------------------------
+
+  defp with_facts(procs, cwds) do
+    prev = Application.get_env(:hq, :cleanup_stop_facts)
+    on_exit(fn -> Application.put_env(:hq, :cleanup_stop_facts, prev) end)
+
+    Application.put_env(:hq, :cleanup_stop_facts, fn ->
+      %{
+        processes:
+          for(
+            {pid, comm, mb} <- procs,
+            do: %{pid: pid, ppid: 1, comm: comm, args: comm, mem: mb * 1024 * 1024}
+          ),
+        cwds: cwds,
+        containers: [],
+        container_mem: %{},
+        tcp: %{listen: %{}, conns: []},
+        daemon_pid: 0,
+        notes: []
+      }
+    end)
+  end
+
+  defp stop_pids(result, list),
+    do: for(i <- (result["stop"] || %{})[list] || [], do: {i["pid"], i["target"]})
+
+  test "the plan lists what a retired worker leaves running, and --yes stops nothing yet",
+       %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
+    with_facts([{10, "node", 300}], %{10 => Path.join(wt, "app")})
+
+    assert {:ok, dry} = cleanup(repo)
+    assert stop_pids(dry, "stop") == [{10, "boss-1"}]
+    text = Hq.Cleanup.render(dry)
+    assert text =~ "a plan only: this version of hq stops none of them"
+    assert text =~ "would stop (1, 300 MB):"
+    assert String.ends_with?(text, "hq cleanup --yes")
+
+    assert {:ok, done} = cleanup(repo, %{"yes" => true})
+    assert stop_pids(done, "stop") == [{10, "boss-1"}]
+    assert Hq.Cleanup.render(done) =~ "a plan only"
+  end
+
+  test "a fault in the process plan leaves the pane and worktree plan intact",
+       %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
+
+    prev = Application.get_env(:hq, :cleanup_stop_facts)
+    on_exit(fn -> Application.put_env(:hq, :cleanup_stop_facts, prev) end)
+    Application.put_env(:hq, :cleanup_stop_facts, fn -> raise "ps broke" end)
+
+    assert {:ok, dry} = cleanup(repo)
+    assert pane(dry, "boss-1")["action"] == "close"
+    assert item(dry, wt)["action"] == "remove"
+    assert dry["stop"]["stop"] == []
+    assert [note] = dry["stop"]["notes"]
+    assert note =~ "failed, so it lists nothing: ps broke"
+  end
+
+  test "a worker whose pane stays keeps what runs in its worktree", %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "working"}])
+    with_facts([{10, "node", 300}], %{10 => Path.join(wt, "app")})
+
+    assert {:ok, dry} = cleanup(repo)
+    assert dry["stop"] == nil
+    refute Hq.Cleanup.render(dry) =~ "processes and containers"
+  end
+
+  test "--strays: a leftover named after the caller is a stray; other leftovers are only shown",
+       %{fake: fake, repo: repo} do
+    old = worktree!(repo, "boss-old")
+    theirs = worktree!(repo, "other-1")
+    named = worktree!(repo, "other-2")
+    mine = worktree!(repo, "by-hand")
+
+    # "other" is a live orchestrator; other-1 is recorded as its worker.
+    {:ok, _} = Hq.Roster.adopt("other", "w8:p1")
+
+    :ok =
+      Hq.Runs.record(%{
+        "parent" => "other",
+        "name" => "other-1",
+        "pane_id" => "w9:p1",
+        "worktree" => theirs
+      })
+
+    agents!(fake, [{"boss", @caller_pane, "idle"}])
+
+    with_facts(
+      [{10, "node", 300}, {11, "node", 300}, {12, "node", 300}, {13, "node", 300}],
+      %{10 => old, 11 => theirs, 12 => named, 13 => mine}
+    )
+
+    assert {:ok, without} = cleanup(repo)
+    assert without["stop"] == nil
+
+    assert {:ok, dry} = cleanup(repo, %{"strays" => true})
+    assert stop_pids(dry, "stop") == [{10, "boss-old"}]
+
+    unsure = Map.new(dry["stop"]["unsure"], &{&1["pid"], &1["reason"]})
+
+    assert unsure == %{
+             11 => "recorded as other's worker",
+             12 => "matches orchestrator other's naming",
+             13 => "hq has no record of this worktree"
+           }
+
+    text = Hq.Cleanup.render(dry)
+    assert text =~ "[stray] boss-old"
+    assert text =~ "not sure, never stopped (3):"
+    assert String.ends_with?(text, "hq cleanup --yes --strays")
   end
 end

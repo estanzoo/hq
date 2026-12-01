@@ -138,13 +138,14 @@ defmodule Hq.CLI do
   # the repository is located from the caller's, never the daemon's.
   def parse(["cleanup" | rest]) do
     case OptionParser.parse(rest,
-           strict: [yes: :boolean, keep: :keep, include_unrecorded: :boolean]
+           strict: [yes: :boolean, keep: :keep, include_unrecorded: :boolean, strays: :boolean]
          ) do
       {flags, [], []} ->
         {"cleanup",
          %{
            "yes" => Keyword.get(flags, :yes, false),
            "include_unrecorded" => Keyword.get(flags, :include_unrecorded, false),
+           "strays" => Keyword.get(flags, :strays, false),
            "keep" => Keyword.get_values(flags, :keep),
            "cwd" => File.cwd!()
          }}
@@ -152,7 +153,8 @@ defmodule Hq.CLI do
       {_, extra, []} ->
         {:error,
          "cleanup: unexpected argument(s): #{Enum.join(extra, " ")}; " <>
-           "expected `hq cleanup [--yes] [--keep <worker-or-dir>]... [--include-unrecorded]`"}
+           "expected `hq cleanup [--yes] [--keep <worker-or-dir>]... [--include-unrecorded] " <>
+           "[--strays]`"}
 
       {_, _, invalid} ->
         bad = Enum.map_join(invalid, ", ", fn {flag, _} -> flag end)
@@ -867,6 +869,8 @@ defmodule Hq.CLI do
           --keep <worker-or-dir>      protect something extra (repeatable)
           --include-unrecorded        also consider .worktree/<you>-* worktrees
                                       matched by name only (legacy runs)
+          --strays                    also plan for leftover processes and
+                                      containers of worktrees no worker covers
                                       Never closes your own pane, never deletes
                                       a branch, keeps any worktree whose branch
                                       is on origin (the PR), and keeps dirty ones.

@@ -48,7 +48,8 @@ defmodule Hq.Cleanup do
     opts = %{
       yes: args["yes"] == true,
       keep: args |> Map.get("keep", []) |> List.wrap() |> Enum.filter(&is_binary/1),
-      include_unrecorded: args["include_unrecorded"] == true
+      include_unrecorded: args["include_unrecorded"] == true,
+      strays: args["strays"] == true
     }
 
     with {:ok, caller} <- caller(args),
@@ -227,7 +228,194 @@ defmodule Hq.Cleanup do
         remote_notes(remote) ++
         unmatched_keep_notes(opts.keep, workers, worktrees, repo.cwd)
 
-    %{workers: workers, panes: panes, worktrees: worktrees, notes: notes, remote: remote}
+    stop = stop_plan(workers, panes, worktrees, ctx, opts)
+
+    %{
+      workers: workers,
+      panes: panes,
+      worktrees: worktrees,
+      notes: notes,
+      remote: remote,
+      stop: stop
+    }
+  end
+
+  # -- processes and containers (plan only) ---------------------------------
+
+  # A worktree kept only for one of these is still retired: nobody works in
+  # it any more, so what runs there is left over. Any other reason (in use,
+  # --keep, a pane that stays, the primary checkout) keeps what runs there.
+  @retired_prefixes [
+    "dirty",
+    "locked",
+    "detached HEAD",
+    "PR branch pushed to origin",
+    "could not read its git status"
+  ]
+
+  defp stop_plan(workers, panes, worktrees, ctx, opts) do
+    targets =
+      for w <- workers, t = stop_target(w, panes, worktrees, ctx), do: t
+
+    worker_roots = for t <- targets, t.root, do: t.root
+
+    {strays, unsure} =
+      if opts.strays, do: stray_targets(ctx, worker_roots), else: {[], []}
+
+    if targets == [] and strays == [] and unsure == [] do
+      nil
+    else
+      plan_stops(targets ++ strays, unsure, ctx, opts)
+    end
+  end
+
+  # The pane and worktree plan must not depend on this newer part: a fault
+  # here gives an empty part with a note, never a failed cleanup.
+  defp plan_stops(targets, unsure, ctx, opts) do
+    try do
+      facts = Application.get_env(:hq, :cleanup_stop_facts, &Hq.Cleanup.Stop.gather/0).()
+      open_files = Application.get_env(:hq, :cleanup_open_files, &Hq.Mem.Probe.open_files/1)
+
+      scope =
+        if opts.strays do
+          [ctx.repo.primary | for(e <- ctx.repo.worktrees, do: Path.dirname(e.path))]
+          |> Enum.uniq()
+        else
+          []
+        end
+
+      Hq.Cleanup.Stop.plan(targets, facts,
+        open_files: open_files,
+        unsure: unsure,
+        gone_scope: scope
+      )
+    rescue
+      e -> failed_stop_plan(Exception.message(e))
+    catch
+      kind, reason -> failed_stop_plan(Exception.format_banner(kind, reason))
+    end
+  end
+
+  defp failed_stop_plan(why) do
+    %{
+      "stop" => [],
+      "kept" => [],
+      "unsure" => [],
+      "pane" => [],
+      "notes" => ["The plan for processes and containers failed, so it lists nothing: #{why}"]
+    }
+  end
+
+  # nil: the worker stays (its pane or worktree is kept for a reason that
+  # means someone may still use it), so nothing of it is stopped.
+  defp stop_target(w, panes, worktrees, ctx) do
+    pane = Enum.find(panes, &(&1["name"] == w["name"]))
+    path = w["worktree"] && canonical(w["worktree"])
+    wt = path && Enum.find(worktrees, &(&1["path"] == path))
+
+    cond do
+      pane && pane["action"] != "close" ->
+        nil
+
+      ctx.keep.(w["name"], w["worktree"]) ->
+        nil
+
+      (wt && wt["action"] == "kept") and
+          Enum.any?(wt["reasons"], &(&1 in [@primary_reason, @own_reason])) ->
+        # It ran in a checkout that stays: only what runs under its pane.
+        %{name: w["name"], root: nil, shell_pids: shell_pids(pane), stray: false}
+
+      (wt && wt["action"] == "kept") and not Enum.all?(wt["reasons"], &retired_reason?/1) ->
+        nil
+
+      true ->
+        %{name: w["name"], root: path, shell_pids: shell_pids(pane), stray: false}
+    end
+  end
+
+  defp retired_reason?(reason), do: Enum.any?(@retired_prefixes, &String.starts_with?(reason, &1))
+
+  defp shell_pids(nil), do: []
+
+  defp shell_pids(pane) do
+    case Hq.Herdr.call("pane.process_info", %{"pane_id" => pane["pane_id"]}) do
+      {:ok, %{"process_info" => %{"shell_pid" => pid}}} when is_integer(pid) -> [pid]
+      _ -> []
+    end
+  end
+
+  # --strays: leftover worktrees that no worker of the caller covers.
+  # A worktree is a stray target only with strong evidence that it was an
+  # hq worker's and nobody uses it: a spawn record of an orchestrator that
+  # is gone, or the caller's own name. Every other leftover is shown as
+  # "not sure" and never stopped: it may be a worktree the person uses.
+  defp stray_targets(ctx, worker_roots) do
+    %{caller: caller, repo: repo, sessions: sessions} = ctx
+    records = Hq.Runs.all()
+    orchestrators = other_orchestrators(caller, sessions)
+
+    recorded =
+      for r <- records, is_binary(r["worktree"]), into: %{} do
+        {canonical(r["worktree"]), r}
+      end
+
+    in_use? = fn path ->
+      Enum.any?(sessions, &(is_binary(&1["cwd"]) and within?(canonical(&1["cwd"]), path))) or
+        Enum.any?(ctx.agents, fn a ->
+          cwd = a["foreground_cwd"] || a["cwd"]
+          is_binary(cwd) and within?(canonical(cwd), path)
+        end)
+    end
+
+    listed =
+      for e <- repo.worktrees,
+          e.path != repo.primary,
+          !(repo.toplevel && within?(repo.toplevel, e.path)),
+          e.path not in worker_roots,
+          not in_use?.(e.path),
+          do: e.path
+
+    gone =
+      for {path, r} <- recorded,
+          path not in worker_roots,
+          path not in listed,
+          not File.dir?(path),
+          not Hq.Session.alive?(r["name"] || ""),
+          do: path
+
+    Enum.reduce(listed ++ gone, {[], []}, fn path, {targets, unsure} ->
+      base = Path.basename(path)
+      r = recorded[path]
+
+      verdict =
+        cond do
+          r && r["parent"] in [nil, "operator"] ->
+            {:unsure, "recorded for no orchestrator"}
+
+          r && r["parent"] != caller.name && Hq.Session.alive?(r["parent"] || "") ->
+            {:unsure, "recorded as #{r["parent"]}'s worker"}
+
+          r ->
+            {:stray, r["name"] || base}
+
+          o = Enum.find(orchestrators, &(base == &1 or String.starts_with?(base, &1 <> "-"))) ->
+            {:unsure, "matches orchestrator #{o}'s naming"}
+
+          String.starts_with?(base, caller.name <> "-") ->
+            {:stray, base}
+
+          true ->
+            {:unsure, "hq has no record of this worktree"}
+        end
+
+      case verdict do
+        {:stray, name} ->
+          {targets ++ [%{name: name, root: path, shell_pids: [], stray: true}], unsure}
+
+        {:unsure, reason} ->
+          {targets, unsure ++ [{path, reason}]}
+      end
+    end)
   end
 
   # The caller's workers: every recorded spawn of theirs, plus every live
@@ -793,6 +981,7 @@ defmodule Hq.Cleanup do
       "repo" => repo.primary,
       "panes" => plan.panes,
       "worktrees" => plan.worktrees,
+      "stop" => plan.stop,
       "notes" => plan.notes,
       "command" => yes_command(opts)
     }
@@ -802,6 +991,7 @@ defmodule Hq.Cleanup do
     flags =
       ["--yes"] ++
         if(opts.include_unrecorded, do: ["--include-unrecorded"], else: []) ++
+        if(opts.strays, do: ["--strays"], else: []) ++
         Enum.flat_map(opts.keep, &["--keep", shell_quote(&1)])
 
     Enum.join(["hq", "cleanup" | flags], " ")
@@ -868,6 +1058,7 @@ defmodule Hq.Cleanup do
         end)
       ),
       section("kept (#{length(kept_lines)})", kept_lines),
+      Hq.Cleanup.Stop.render(r["stop"]),
       "branches: none deleted. Removing a clean worktree loses nothing -- every commit " <>
         "stays on its branch."
     ]
@@ -883,7 +1074,7 @@ defmodule Hq.Cleanup do
         do: ["", "To run this plan:", "  #{r["command"]}"],
         else: []
 
-    (sections ++ notes ++ tail)
+    (Enum.reject(sections, &is_nil/1) ++ notes ++ tail)
     |> Enum.join("\n")
     |> String.replace(~r/[ \t]+\n/, "\n")
   end

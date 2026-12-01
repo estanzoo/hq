@@ -39,17 +39,29 @@ defmodule Hq.Mem.Probe do
   end
 
   defp default_probes do
-    [
-      pressure: &pressure/0,
-      swap_used: &swap_used/0,
-      swap_rate: &swap_rate/0,
-      footprints: &footprints/0,
-      tree: &process_tree/0,
-      args: &process_args/0,
-      cwds: &cwds/0,
-      containers: &containers/0
-    ]
+    for key <- [:pressure, :swap_used, :swap_rate, :footprints, :tree, :args, :cwds, :containers],
+        do: {key, probe_fun(key)}
   end
+
+  defp probe_fun(:pressure), do: &pressure/0
+  defp probe_fun(:swap_used), do: &swap_used/0
+  defp probe_fun(:swap_rate), do: &swap_rate/0
+  defp probe_fun(:footprints), do: &footprints/0
+  defp probe_fun(:tree), do: &process_tree/0
+  defp probe_fun(:args), do: &process_args/0
+  defp probe_fun(:cwds), do: &cwds/0
+  defp probe_fun(:containers), do: &containers/0
+  defp probe_fun(:docker_ps), do: &docker_ps/0
+  defp probe_fun(:tcp), do: &tcp/0
+
+  @doc """
+  Runs the named probes in parallel, each with the time limit, and returns
+  key => `{:ok, value}`, `{:note, text}` or `:timeout`. `hq cleanup` uses
+  it: a probe that did not answer must keep things, so it needs to know
+  which one.
+  """
+  @spec run_probes([atom()]) :: %{atom() => {:ok, term()} | {:note, String.t()} | :timeout}
+  def run_probes(keys), do: run_all(Enum.map(keys, &{&1, probe_fun(&1)}), timeout_ms())
 
   defp collect_darwin(probes) do
     results = run_all(probes, timeout_ms())
@@ -105,6 +117,8 @@ defmodule Hq.Mem.Probe do
   defp label(:swap_rate), do: "swap rate"
   defp label(:swap_used), do: "swap"
   defp label(:pressure), do: "memory pressure"
+  defp label(:docker_ps), do: "containers"
+  defp label(:tcp), do: "connections"
 
   defp duration(ms) when ms < 1000, do: "#{ms} ms"
   defp duration(ms), do: "#{div(ms, 1000)} s"
@@ -193,7 +207,7 @@ defmodule Hq.Mem.Probe do
   defp process_args do
     case cmd("ps", ["-axww", "-o", "pid=,args="]) do
       {:ok, out} -> {:ok, parse_ps_args(out)}
-      _ -> {:ok, %{}}
+      _ -> {:note, "not measured: process names"}
     end
   end
 
@@ -306,27 +320,46 @@ defmodule Hq.Mem.Probe do
 
   # No docker on PATH means no containers to count, not a missing measure.
   defp containers do
+    with {:ok, list} <- docker_ps(),
+         {:ok, stats} <- docker_stats(list) do
+      mem = parse_docker_stats(stats)
+      {:ok, for(c <- list, Map.has_key?(mem, c.id), do: Map.put(c, :mem, mem[c.id]))}
+    end
+  end
+
+  defp docker_stats([]), do: {:ok, ""}
+
+  defp docker_stats(_list) do
+    case cmd("docker", ["stats", "--no-stream", "--format", "{{.ID}}\t{{.MemUsage}}"]) do
+      {:ok, out} -> {:ok, out}
+      {:error, out} -> {:note, "not measured: containers (#{first_line(out)})"}
+    end
+  end
+
+  @ps_format "{{.ID}}\t{{.Names}}\t{{.Label \"com.docker.compose.project\"}}\t" <>
+               "{{.Label \"com.docker.compose.service\"}}\t" <>
+               "{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Ports}}"
+
+  # Every running container, also one `docker stats` would not report.
+  defp docker_ps do
     if System.find_executable("docker") do
-      ps_format =
-        "{{.ID}}\t{{.Names}}\t{{.Label \"com.docker.compose.project\"}}\t" <>
-          "{{.Label \"com.docker.compose.service\"}}\t" <>
-          "{{.Label \"com.docker.compose.project.working_dir\"}}"
-
-      with {:ok, ps} <- cmd("docker", ["ps", "--format", ps_format]),
-           {:ok, stats} <-
-             cmd("docker", ["stats", "--no-stream", "--format", "{{.ID}}\t{{.MemUsage}}"]) do
-        mem = parse_docker_stats(stats)
-
-        {:ok,
-         for c <- parse_docker_ps(ps), Map.has_key?(mem, c.id) do
-           Map.put(c, :mem, mem[c.id])
-         end}
-      else
-        {:error, out} ->
-          {:note, "not measured: containers (#{first_line(out)})"}
+      case cmd("docker", ["ps", "--format", @ps_format]) do
+        {:ok, out} -> {:ok, parse_docker_ps(out)}
+        {:error, out} -> {:note, "not measured: containers (#{first_line(out)})"}
       end
     else
       {:ok, []}
+    end
+  end
+
+  # Every TCP socket: who listens on which port, and who is connected where.
+  # lsof exits 1 when it cannot read some processes; its output is still good.
+  defp tcp do
+    if path = System.find_executable("lsof") do
+      {out, _status} = System.cmd(path, ["-nP", "-iTCP", "-FpnT"], stderr_to_stdout: true)
+      {:ok, parse_lsof_tcp(out)}
+    else
+      {:note, "not measured: connections (no lsof)"}
     end
   end
 
@@ -473,14 +506,93 @@ defmodule Hq.Mem.Probe do
   @spec parse_docker_ps(String.t()) :: [map()]
   def parse_docker_ps(out) do
     for line <- String.split(out, "\n", trim: true),
-        [id, name, project, service, dir] <- [pad(String.split(line, "\t"), 5)] do
+        [id, name, project, service, dir, ports] <- [pad(String.split(line, "\t"), 6)] do
       %{
         id: id,
         name: name,
         project: blank(project),
         service: blank(service),
-        working_dir: blank(dir)
+        working_dir: blank(dir),
+        ports: parse_ports(ports)
       }
+    end
+  end
+
+  @doc """
+  The host ports of `docker ps`'s Ports column: "0.0.0.0:5432->5432/tcp,
+  [::]:5432->5432/tcp" gives [5432]. A port that is only exposed, not
+  published, has no host port. A part that cannot be read gives `:unknown`.
+  """
+  @spec parse_ports(String.t()) :: [non_neg_integer()] | :unknown
+  def parse_ports(text) do
+    parts = for p <- String.split(text, ",", trim: true), String.contains?(p, "->"), do: p
+
+    Enum.reduce_while(parts, [], fn part, acc ->
+      [host | _] = String.split(String.trim(part), "->")
+
+      case Regex.run(~r/:(\d+)(?:-(\d+))?$/, host) do
+        [_, a] -> {:cont, [String.to_integer(a) | acc]}
+        [_, a, b] -> {:cont, Enum.to_list(String.to_integer(a)..String.to_integer(b)) ++ acc}
+        _ -> {:halt, :unknown}
+      end
+    end)
+    |> case do
+      :unknown -> :unknown
+      ports -> ports |> Enum.uniq() |> Enum.sort()
+    end
+  end
+
+  @doc """
+  `lsof -nP -iTCP -FpnT`: `%{listen: %{pid => [port]}, conns: [conn]}`,
+  where a conn is `%{pid, local_port, remote_host, remote_port}` of one
+  established socket.
+  """
+  @spec parse_lsof_tcp(String.t()) :: %{listen: map(), conns: [map()]}
+  def parse_lsof_tcp(out) do
+    {_, _, listen, conns} =
+      out
+      |> String.split("\n", trim: true)
+      |> Enum.reduce({nil, nil, %{}, []}, fn line, {pid, name, listen, conns} ->
+        case line do
+          "p" <> rest ->
+            {int_or_nil(rest), nil, listen, conns}
+
+          "n" <> rest ->
+            {pid, rest, listen, conns}
+
+          "TST=LISTEN" ->
+            case split_address(name || "") do
+              {_, port} when is_integer(pid) ->
+                {pid, name, Map.update(listen, pid, [port], &Enum.uniq([port | &1])), conns}
+
+              _ ->
+                {pid, name, listen, conns}
+            end
+
+          "TST=ESTABLISHED" ->
+            with [local, remote] <- String.split(name || "", "->"),
+                 {_, lport} <- split_address(local),
+                 {rhost, rport} <- split_address(remote),
+                 true <- is_integer(pid) do
+              conn = %{pid: pid, local_port: lport, remote_host: rhost, remote_port: rport}
+              {pid, name, listen, [conn | conns]}
+            else
+              _ -> {pid, name, listen, conns}
+            end
+
+          _ ->
+            {pid, name, listen, conns}
+        end
+      end)
+
+    %{listen: listen, conns: Enum.reverse(conns)}
+  end
+
+  # "127.0.0.1:8080", "*:8080", "[::1]:8080" -> {host, port}
+  defp split_address(text) do
+    case Regex.run(~r/^\[?(.*?)\]?:(\d+)$/, text) do
+      [_, host, port] -> {host, String.to_integer(port)}
+      _ -> nil
     end
   end
 

@@ -17,3 +17,20 @@ config :hq, start_children: false
 config :hq, stop_fun: fn -> :ok end, signal_fun: fn _pid -> :ok end
 
 config :logger, level: :warning
+
+# `hq cleanup` reads the machine's processes, containers and connections to
+# plan what it would stop. No test may read (or, later, stop) the real ones:
+# tests that need facts pass their own.
+config :hq,
+  cleanup_stop_facts: fn ->
+    %{
+      processes: [],
+      cwds: %{},
+      containers: [],
+      container_mem: %{},
+      tcp: %{listen: %{}, conns: []},
+      daemon_pid: 0,
+      notes: []
+    }
+  end,
+  cleanup_open_files: fn _pids -> %{} end
