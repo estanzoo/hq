@@ -189,6 +189,55 @@ defmodule Hq.CLITest do
     assert args["permissive"] == false
   end
 
+  describe "spawn --model and HQ_WORKER_MODEL" do
+    setup do
+      previous = System.get_env("HQ_WORKER_MODEL")
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("HQ_WORKER_MODEL", previous),
+          else: System.delete_env("HQ_WORKER_MODEL")
+      end)
+
+      System.delete_env("HQ_WORKER_MODEL")
+      :ok
+    end
+
+    test "--model is passed through" do
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a", "--model", "opus"])
+      assert args["model"] == "opus"
+    end
+
+    test "no --model and no HQ_WORKER_MODEL leaves the model unset" do
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a"])
+      refute Map.has_key?(args, "model")
+    end
+
+    test "HQ_WORKER_MODEL is the default when --model is not given" do
+      System.put_env("HQ_WORKER_MODEL", "opus")
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a"])
+      assert args["model"] == "opus"
+    end
+
+    test "--model wins over HQ_WORKER_MODEL" do
+      System.put_env("HQ_WORKER_MODEL", "opus")
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a", "--model", "sonnet"])
+      assert args["model"] == "sonnet"
+    end
+
+    test "an empty HQ_WORKER_MODEL is ignored" do
+      System.put_env("HQ_WORKER_MODEL", "")
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a"])
+      refute Map.has_key?(args, "model")
+    end
+
+    test "HQ_WORKER_MODEL is not applied to a non-claude --kind" do
+      System.put_env("HQ_WORKER_MODEL", "opus")
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a", "--kind", "codex"])
+      refute Map.has_key?(args, "model")
+    end
+  end
+
   # -- I2: a known verb called with the wrong arity gets a usage-shaped
   # error naming the verb, not the daemon's opaque `unknown_verb` (which
   # names the verb too, but gives no hint that arity — not spelling — was

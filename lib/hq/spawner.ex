@@ -450,12 +450,14 @@ defmodule Hq.Spawner do
       "pane_id" => pane_id
     }
 
-    params =
-      if Map.get(args, "permissive") do
-        Map.put(params, "args", ["--dangerously-skip-permissions"])
-      else
-        params
-      end
+    agent_args =
+      case Map.get(args, "model") do
+        model when model not in [nil, ""] -> ["--model", model]
+        _ -> []
+      end ++
+        if(Map.get(args, "permissive"), do: ["--dangerously-skip-permissions"], else: [])
+
+    params = if agent_args == [], do: params, else: Map.put(params, "args", agent_args)
 
     start_agent_call(params, @pane_busy_attempts)
   end

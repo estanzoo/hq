@@ -84,6 +84,8 @@ hq register <name>              name this pane and start supervising it
 hq spawn <name> [flags]         create a supervised agent
     --worktree --base <ref> --cwd <path> --kind <kind>
     --task "<text>" --permissive
+    --model <model>             e.g. opus; default $HQ_WORKER_MODEL,
+                                else Claude Code's default model
 hq send <name> "<message>"      queue a message; delivered when idle
 hq ls                           live sessions, status, mailbox depth
 hq mem                          memory of each worker and what it is for

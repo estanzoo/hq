@@ -457,6 +457,30 @@ defmodule Hq.SpawnerTest do
     assert call(fake, "agent.start")["params"]["args"] == ["--dangerously-skip-permissions"]
   end
 
+  test "passes --model when a model is given", %{fake: fake} do
+    Hq.Spawner.spawn_agent(%{
+      "name" => "worker-a",
+      "from" => "boss",
+      "cwd" => "/tmp/x",
+      "model" => "opus"
+    })
+
+    assert call(fake, "agent.start")["params"]["args"] == ["--model", "opus"]
+  end
+
+  test "passes --model and --dangerously-skip-permissions together", %{fake: fake} do
+    Hq.Spawner.spawn_agent(%{
+      "name" => "worker-a",
+      "from" => "boss",
+      "cwd" => "/tmp/x",
+      "model" => "opus",
+      "permissive" => true
+    })
+
+    assert call(fake, "agent.start")["params"]["args"] ==
+             ["--model", "opus", "--dangerously-skip-permissions"]
+  end
+
   test "queues the preamble and the task as the first message" do
     Hq.Spawner.spawn_agent(%{
       "name" => "worker-a",

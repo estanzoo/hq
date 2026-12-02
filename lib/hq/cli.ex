@@ -97,6 +97,7 @@ defmodule Hq.CLI do
           cwd: :string,
           base: :string,
           kind: :string,
+          model: :string,
           task: :string
         ]
       )
@@ -110,14 +111,14 @@ defmodule Hq.CLI do
         }
 
         args =
-          Enum.reduce([:cwd, :base, :kind, :task], args, fn key, acc ->
+          Enum.reduce([:cwd, :base, :kind, :model, :task], args, fn key, acc ->
             case Keyword.get(flags, key) do
               nil -> acc
               value -> Map.put(acc, to_string(key), value)
             end
           end)
 
-        {"spawn", args}
+        {"spawn", default_model(args)}
 
       [_ | _] ->
         # I3: `--worktre` (a typo of `--worktree`) used to be silently
@@ -127,6 +128,20 @@ defmodule Hq.CLI do
         # failing loudly on the typo.
         bad = Enum.map_join(invalid, ", ", fn {flag, _} -> flag end)
         {:error, "spawn: unknown flag(s): #{bad}"}
+    end
+  end
+
+  # HQ_WORKER_MODEL picks the model of workers spawned without --model, so an
+  # orchestrator can run one model (the default in ~/.claude/settings.json)
+  # and its workers another. It is read here, in the CLI, from the shell that
+  # runs `hq spawn`, so changing it needs no daemon restart. `--model` is a
+  # Claude Code flag, so the default only applies to claude workers.
+  defp default_model(%{"model" => _} = args), do: args
+
+  defp default_model(args) do
+    case {Map.get(args, "kind", "claude"), System.get_env("HQ_WORKER_MODEL")} do
+      {"claude", model} when model not in [nil, ""] -> Map.put(args, "model", model)
+      _ -> args
     end
   end
 
@@ -855,6 +870,8 @@ defmodule Hq.CLI do
       hq spawn <name> [flags]         create a supervised agent
           --worktree --base <ref> --cwd <path> --kind <kind>
           --task "<text>" --permissive
+          --model <model>             e.g. opus; default $HQ_WORKER_MODEL,
+                                      else Claude Code's default model
       hq send <name> "<message>"      queue a message; delivered when idle
       hq ls                           live sessions, status, mailbox depth, parent
       hq mem                          memory of each worker and what it is for,

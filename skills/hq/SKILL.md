@@ -269,7 +269,9 @@ hq spawn ev-limit-2 --worktree --base <ev-limit-1's branch> --cwd "$PWD" \
 
 Add `--kind <kind>` to pick a non-default agent kind, or `--permissive` to
 skip that worker's permission prompts entirely — only when the user has asked
-for an unattended run.
+for an unattended run. Workers run the model in `$HQ_WORKER_MODEL` if it is
+set, else the user's default model; add `--model <model>` only when the user
+asks for a specific model for a worker.
 
 **Ledger:** after each spawn, add the worker to the ledger (write 3). Check
 that its `--task` ends with the closing text above.
