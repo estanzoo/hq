@@ -122,6 +122,10 @@ defmodule Hq.Roster do
   @impl true
   def handle_continue(:reconcile, state) do
     reconcile()
+    # The daemon's start: the re-adopted orchestrators are known now. Only
+    # here, not after every reconcile, so a workspace the user drags is not
+    # moved back each time some agent starts or ends.
+    Hq.Order.refresh()
     {:noreply, state}
   end
 
@@ -234,6 +238,9 @@ defmodule Hq.Roster do
 
     Logger.info("hq: reaping #{name} — #{reason}")
     forget(name)
+    # An orchestrator that ended leaves its workspace between the others.
+    if entry["spawned_by"] == nil, do: Hq.Order.refresh()
+    :ok
   end
 
   defp evict_other_claimants(name, pane_id) do

@@ -129,12 +129,23 @@ defmodule Hq.Control.Handler do
            "message" => "names must match [a-z][a-z0-9_-]{0,31}; got #{inspect(name)}"
          }}
 
+      # A register again from the pane that already holds the name (the skill
+      # tells a resumed orchestrator to register again) changes nothing. It
+      # must not be `name_taken`: that error tells the caller to pick a new
+      # name, and its workers would then report to the old one.
+      Hq.Session.alive?(name) and holder(name) == pane_id ->
+        Hq.Order.registered(name)
+        {:ok, %{"name" => name, "pane_id" => pane_id}}
+
       Hq.Session.alive?(name) ->
         {:error, %{"code" => "name_taken", "message" => name_taken_message(name)}}
 
       true ->
         with {:ok, _} <- Hq.Herdr.call("agent.rename", %{"target" => pane_id, "name" => name}),
              {:ok, _} <- Hq.Roster.adopt(name, pane_id) do
+          # The left column's order: a first register gives the name its
+          # place, a register after a resume finds its old one.
+          Hq.Order.registered(name)
           {:ok, %{"name" => name, "pane_id" => pane_id}}
         else
           {:error, reason} ->
@@ -267,10 +278,18 @@ defmodule Hq.Control.Handler do
   end
 
   defp held_by(name) do
-    case Hq.Session.info(name)["pane_id"] do
+    case holder(name) do
       pane_id when is_binary(pane_id) -> " (held by pane #{pane_id})"
       _ -> ""
     end
+  end
+
+  # The pane of the live session `name`, or nil when it cannot be read (the
+  # session is gone or too busy to answer).
+  defp holder(name) do
+    Hq.Session.info(name)["pane_id"]
+  catch
+    :exit, _ -> nil
   end
 
   # A session name (`@name_re`) never contains `:`; a Herdr pane id always

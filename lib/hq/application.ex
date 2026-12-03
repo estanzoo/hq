@@ -17,6 +17,7 @@ defmodule Hq.Application do
         Hq.SessionSup,
         Hq.Roster,
         Hq.Ledger.Server,
+        Hq.Order,
         Hq.Control
       ] ++ mem_watch()
     else

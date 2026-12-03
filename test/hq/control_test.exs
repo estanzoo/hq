@@ -142,6 +142,64 @@ defmodule Hq.ControlTest do
       FakeHerdr.calls(fake) |> Enum.find(&(&1["method"] == "agent.rename"))
 
     assert rename["params"] == %{"target" => "w1:p1", "name" => "boss"}
+
+    # Its place in the left column's order.
+    assert Hq.Order.names() == ["boss"]
+  end
+
+  # The skill tells a resumed orchestrator to register again. One that is
+  # still registered in this pane must not get `name_taken`: that error tells
+  # it to pick a new name, and its workers would then report to the old one.
+  test "registering again under the same name from the same pane succeeds", %{fake: fake} do
+    assert %{"ok" => true} = request("register", %{"name" => "boss", "pane_id" => "w1:p1"})
+
+    assert %{"ok" => true, "result" => %{"name" => "boss", "pane_id" => "w1:p1"}} =
+             request("register", %{"name" => "boss", "pane_id" => "w1:p1"})
+
+    assert Hq.Session.alive?("boss")
+    assert Hq.Order.names() == ["boss"]
+    # Nothing to rename or adopt a second time.
+    assert Enum.count(FakeHerdr.calls(fake), &(&1["method"] == "agent.rename")) == 1
+  end
+
+  test "registering a name that another pane holds is still name_taken" do
+    assert %{"ok" => true} = request("register", %{"name" => "boss", "pane_id" => "w1:p1"})
+
+    assert %{"ok" => false, "error" => %{"code" => "name_taken"}} =
+             request("register", %{"name" => "boss", "pane_id" => "w2:p1"})
+  end
+
+  test "a register moves the orchestrator's workspace to the top", %{fake: fake} do
+    Application.put_env(:hq, :order_settle_ms, 10)
+    on_exit(fn -> Application.delete_env(:hq, :order_settle_ms) end)
+
+    FakeHerdr.stub(fake, "agent.list", %{
+      "type" => "agent_list",
+      "agents" => [%{"name" => "boss", "pane_id" => "w2:p1", "workspace_id" => "w2"}]
+    })
+
+    FakeHerdr.stub(fake, "workspace.list", %{
+      "type" => "workspace_list",
+      "workspaces" => [%{"workspace_id" => "w1"}, %{"workspace_id" => "w2"}]
+    })
+
+    FakeHerdr.stub(fake, "workspace.move", %{"type" => "ok"})
+    start_supervised!(Hq.Order)
+
+    assert %{"ok" => true} = request("register", %{"name" => "boss", "pane_id" => "w2:p1"})
+
+    assert eventually(fn ->
+             Enum.any?(
+               FakeHerdr.calls(fake),
+               &(&1["method"] == "workspace.move" and
+                   &1["params"] == %{"workspace_id" => "w2", "insert_index" => 0})
+             )
+           end)
+  end
+
+  test "a failed register gives the name no place in the order" do
+    assert %{"ok" => false} = request("register", %{"name" => "Worker A", "pane_id" => "w1:p1"})
+    assert Hq.Order.names() == []
   end
 
   test "register rejects a name Herdr will not accept" do

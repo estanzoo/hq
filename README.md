@@ -82,6 +82,27 @@ run again:
 Running sessions pick up the hooks too. A session that is in a turn when the
 hooks arrive shows its coding time from its next turn.
 
+### Orchestrators at the top
+
+The daemon keeps the workspaces of the live orchestrators at the top of
+Herdr's left column, in the order the orchestrators first ran
+`hq register`. An orchestrator that you resume and that registers again
+under the same name goes back to its first place. The other workspaces keep
+their order below them.
+
+- The order is in `~/.hq/orchestrators.json`. A name gets its place at its
+  first register and keeps it. To give a name a new place (for example when
+  a new epic reuses an old name), delete its entry.
+- An orchestrator that registered before this file existed gets a place in
+  the current order of its workspace.
+- A worker (a session hq spawned) never moves, also when it registers
+  again after a resume.
+- The daemon reorders when an orchestrator registers, when the daemon
+  starts, and when an orchestrator's session ends. A workspace that you
+  drag stays where you put it until the next of these.
+- The agent list in the sidebar follows the workspace order while Herdr's
+  `agent_panel_sort` is `"spaces"` (the default).
+
 ## Use
 
 ```bash

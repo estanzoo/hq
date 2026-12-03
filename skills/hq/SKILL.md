@@ -71,6 +71,11 @@ Two constraints to respect when you shorten:
 Register before spawning anyone. If it fails with `name_taken`, the error
 names what currently holds it — shorten differently and register again.
 
+**When you are resumed, register again under your old name** before anything
+else. hq then sends your workers' reports to this session, and the daemon
+puts your workspace back in its first place at the top of Herdr's left
+column (orchestrators are kept there in the order they first registered).
+
 ## Record yourself in the epic ledger
 
 The user keeps a record of every epic in the local **hq Epic Ledger**, served
