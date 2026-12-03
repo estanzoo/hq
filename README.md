@@ -13,7 +13,8 @@ the target's visible I/O when it next goes idle.
 Requires a running Herdr server and Elixir 1.18+. The installer installs Elixir
 and Herdr with Homebrew if they are missing (Herdr falls back to its own
 installer where Homebrew is not available), builds the escript, symlinks `hq`
-onto `$HOME/.local/bin` and `skills/hq` onto `~/.claude/skills/hq`, and prints
+onto `$HOME/.local/bin`, `skills/hq` onto `~/.claude/skills/hq` and `skills/br`
+onto `~/.claude/skills/br`, and prints
 the permission allowlist entry to add to `~/.claude/settings.json` so peer
 messaging never stalls on an approval dialog. It also sets up the sidebar
 (below); `./install.sh --no-sidebar` skips that.
@@ -187,7 +188,10 @@ removal: a worktree with an item that did not stop is kept, with the
 worker's record, so the next cleanup finds it again.
 
 The `skills/hq/` directory installs as a Claude Code skill so an orchestrating
-session can read the workflow itself — see `skills/hq/SKILL.md`.
+session can read the workflow itself — see `skills/hq/SKILL.md`. The
+`skills/br/` directory installs the `br` skill: how to write beads (issues in
+the br / beads_rust tracker) that a worker can build without fix rounds. The
+hq skill loads it before an orchestrator spawns workers on an epic.
 
 ## Memory
 

@@ -49,11 +49,13 @@ MIX_ENV=prod mix escript.build
 mkdir -p "$bindir" "$skilldir"
 ln -sf "$repo/hq" "$bindir/hq"
 ln -sfn "$repo/skills/hq" "$skilldir/hq"
+ln -sfn "$repo/skills/br" "$skilldir/br"
 
 echo
 echo "installed:"
 echo "  $bindir/hq      -> $repo/hq"
 echo "  $skilldir/hq    -> $repo/skills/hq"
+echo "  $skilldir/br    -> $repo/skills/br"
 echo
 echo "Add hq to your Claude permission allowlist so peer messaging never"
 echo "stalls on an approval dialog. In ~/.claude/settings.json:"
