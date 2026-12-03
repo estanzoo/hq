@@ -1,7 +1,8 @@
 defmodule Hq.Cleanup do
   @moduledoc """
   `hq cleanup`: at the end of a feature, close the calling orchestrator's
-  worker panes and remove their worktrees.
+  worker panes, stop what they left running (`Hq.Cleanup.Stop` plans it,
+  `Hq.Cleanup.Stopper` does it) and remove their worktrees.
 
   This is the one destructive verb hq has, so it is built to keep whenever it
   is in doubt:
@@ -26,6 +27,10 @@ defmodule Hq.Cleanup do
       user pushed for review: the PR's worktree.
     * **Branches are never deleted.** Removing a clean worktree loses nothing;
       every commit stays on its branch.
+    * **Stops come from two readings.** `--yes` closes the panes, reads the
+      processes and containers again, and stops only what both readings
+      list (or what outlived a closed pane). An item that does not stop
+      keeps its worktree and the worker's record.
     * **Herdr unreachable means nothing happens.** Panes cannot be judged
       without `agent.list`, exactly as `Hq.Roster.reconcile/0` refuses to
       reap on a Herdr failure.
@@ -236,11 +241,13 @@ defmodule Hq.Cleanup do
       worktrees: worktrees,
       notes: notes,
       remote: remote,
-      stop: stop
+      stop: stop.result,
+      stop_targets: stop.targets,
+      stop_opts: stop.opts
     }
   end
 
-  # -- processes and containers (plan only) ---------------------------------
+  # -- processes and containers ---------------------------------------------
 
   # A worktree kept only for one of these is still retired: nobody works in
   # it any more, so what runs there is left over. Any other reason (in use,
@@ -262,38 +269,39 @@ defmodule Hq.Cleanup do
     {strays, unsure} =
       if opts.strays, do: stray_targets(ctx, worker_roots), else: {[], []}
 
+    scope =
+      if opts.strays do
+        [ctx.repo.primary | for(e <- ctx.repo.worktrees, do: Path.dirname(e.path))]
+        |> Enum.uniq()
+      else
+        []
+      end
+
+    stop_opts = [unsure: unsure, gone_scope: scope]
+
     if targets == [] and strays == [] and unsure == [] do
-      nil
+      %{result: nil, targets: [], opts: stop_opts}
     else
-      plan_stops(targets ++ strays, unsure, ctx, opts)
+      result =
+        case gather_and_plan(targets ++ strays, stop_opts) do
+          {:ok, _facts, plan} -> plan
+          {:error, why} -> failed_stop_plan(why)
+        end
+
+      %{result: result, targets: targets ++ strays, opts: stop_opts}
     end
   end
 
-  # The pane and worktree plan must not depend on this newer part: a fault
-  # here gives an empty part with a note, never a failed cleanup.
-  defp plan_stops(targets, unsure, ctx, opts) do
-    try do
-      facts = Application.get_env(:hq, :cleanup_stop_facts, &Hq.Cleanup.Stop.gather/0).()
-      open_files = Application.get_env(:hq, :cleanup_open_files, &Hq.Mem.Probe.open_files/1)
-
-      scope =
-        if opts.strays do
-          [ctx.repo.primary | for(e <- ctx.repo.worktrees, do: Path.dirname(e.path))]
-          |> Enum.uniq()
-        else
-          []
-        end
-
-      Hq.Cleanup.Stop.plan(targets, facts,
-        open_files: open_files,
-        unsure: unsure,
-        gone_scope: scope
-      )
-    rescue
-      e -> failed_stop_plan(Exception.message(e))
-    catch
-      kind, reason -> failed_stop_plan(Exception.format_banner(kind, reason))
-    end
+  # The pane and worktree plan must not depend on this part: a fault here
+  # gives an empty part with a note, never a failed cleanup.
+  defp gather_and_plan(targets, stop_opts) do
+    facts = Application.get_env(:hq, :cleanup_stop_facts, &Hq.Cleanup.Stop.gather/0).()
+    open_files = Application.get_env(:hq, :cleanup_open_files, &Hq.Mem.Probe.open_files/1)
+    {:ok, facts, Hq.Cleanup.Stop.plan(targets, facts, [open_files: open_files] ++ stop_opts)}
+  rescue
+    e -> {:error, Exception.message(e)}
+  catch
+    kind, reason -> {:error, Exception.format_banner(kind, reason)}
   end
 
   defp failed_stop_plan(why) do
@@ -302,6 +310,7 @@ defmodule Hq.Cleanup do
       "kept" => [],
       "unsure" => [],
       "pane" => [],
+      "shells" => [],
       "notes" => ["The plan for processes and containers failed, so it lists nothing: #{why}"]
     }
   end
@@ -367,10 +376,12 @@ defmodule Hq.Cleanup do
         end)
     end
 
+    # The caller's own feature worktree is never a leftover.
     listed =
       for e <- repo.worktrees,
           e.path != repo.primary,
           !(repo.toplevel && within?(repo.toplevel, e.path)),
+          not feature_worktree?(e.path, caller),
           e.path not in worker_roots,
           not in_use?.(e.path),
           do: e.path
@@ -379,6 +390,7 @@ defmodule Hq.Cleanup do
       for {path, r} <- recorded,
           path not in worker_roots,
           path not in listed,
+          not feature_worktree?(path, caller),
           not File.dir?(path),
           not Hq.Session.alive?(r["name"] || ""),
           do: path
@@ -417,6 +429,12 @@ defmodule Hq.Cleanup do
       end
     end)
   end
+
+  # The orchestrator's feature worktree: the skill has it check out the
+  # feature branch in `.worktree/<its-name>` and merge the work there, so the
+  # PR and often the dev server live in it. It is the caller's own, even
+  # when the orchestrator itself runs in the primary checkout.
+  defp feature_worktree?(path, caller), do: Path.basename(path) == caller.name
 
   # The caller's workers: every recorded spawn of theirs, plus every live
   # session whose spawned_by names them. A recorded name now held by a live
@@ -623,7 +641,7 @@ defmodule Hq.Cleanup do
       end
 
     own =
-      if repo.toplevel && within?(repo.toplevel, path),
+      if (repo.toplevel && within?(repo.toplevel, path)) or feature_worktree?(path, ctx.caller),
         do: [@own_reason],
         else: []
 
@@ -861,6 +879,11 @@ defmodule Hq.Cleanup do
   defp execute(plan, git, repo, caller) do
     {panes, aborted} = close_panes(plan.panes)
 
+    # Stop before removing: a process must not lose its folder while it
+    # runs, and a worktree whose items did not all stop stays, so the next
+    # cleanup finds them again.
+    {stop, blocked} = run_stops(plan, panes, aborted)
+
     kept_pane_reasons =
       for p <- panes, p["action"] == "kept", into: %{}, do: {p["name"], p["reason"]}
 
@@ -877,6 +900,9 @@ defmodule Hq.Cleanup do
 
           late != [] ->
             kept(wt, late)
+
+          blocked[wt["path"]] ->
+            kept(wt, blocked[wt["path"]])
 
           # Re-read right before removing: the plan's status is a moment old.
           worktree_status(git, wt["path"]) != :clean ->
@@ -902,8 +928,215 @@ defmodule Hq.Cleanup do
         {:error, why} -> plan.notes ++ ["git worktree prune failed: #{why}"]
       end
 
-    %{plan | panes: panes, worktrees: worktrees, notes: notes}
+    %{plan | panes: panes, worktrees: worktrees, notes: notes, stop: stop}
   end
+
+  @pane_exit_ms 15_000
+
+  # --yes: stop what the plan listed, from a second look taken after the
+  # panes closed. Only targets whose pane really closed (or had none) and
+  # strays take part, and an item stops only when both looks list it, or
+  # when it ran under a closed pane and keeps running without it. Returns
+  # the section to show and, per worktree, the reasons to keep it.
+  defp run_stops(%{stop: nil}, _panes, _aborted), do: {nil, %{}}
+
+  # The panes are closed by now, so a fault here must not end the cleanup:
+  # every listed item counts as not stopped, its worktree stays, and the
+  # pane and worktree work goes on as before.
+  defp run_stops(plan, panes, aborted) do
+    do_run_stops(plan, panes, aborted)
+  rescue
+    e -> failed_stops(plan, Exception.message(e))
+  catch
+    kind, reason -> failed_stops(plan, Exception.format_banner(kind, reason))
+  end
+
+  defp failed_stops(plan, why) do
+    first = plan.stop
+    missed = for i <- first["stop"], do: outcome(i, "skipped", "the stop step failed: #{why}")
+
+    section = %{
+      "executed" => true,
+      "stop" => missed,
+      "kept" => first["kept"],
+      "unsure" => first["unsure"],
+      "shells" => first["shells"] || [],
+      "pane" => [],
+      "notes" =>
+        (first["notes"] || []) ++
+          [
+            "The stop step failed part way (#{why}), so some items may have stopped. " <>
+              "Run `hq cleanup` again to see what still runs."
+          ]
+    }
+
+    {section, blocked_roots(missed, plan.stop_targets)}
+  end
+
+  # For each worker worktree, why it stays: the items of it that did not stop.
+  defp blocked_roots(items, targets) do
+    roots = Map.new(targets, &{&1.name, &1})
+
+    for i <- items,
+        i["outcome"] in ["skipped", "failed"],
+        t = roots[i["target"]],
+        t != nil and not t.stray and is_binary(t.root),
+        reduce: %{} do
+      acc -> Map.update(acc, t.root, [not_stopped(i)], &(&1 ++ [not_stopped(i)]))
+    end
+  end
+
+  defp do_run_stops(plan, panes, aborted) do
+    first = plan.stop
+    closed = for p <- panes, p["action"] == "closed", into: MapSet.new(), do: p["name"]
+    listed = MapSet.new(plan.panes, & &1["name"])
+
+    targets =
+      if aborted do
+        []
+      else
+        for t <- plan.stop_targets,
+            t.stray or MapSet.member?(closed, t.name) or not MapSet.member?(listed, t.name),
+            do: %{t | shell_pids: []}
+      end
+
+    closed_panes = Enum.filter(first["pane"], &MapSet.member?(closed, &1["target"]))
+    pane_pids = closed_panes |> Enum.flat_map(& &1["pids"]) |> MapSet.new()
+    allowed = MapSet.new(first["stop"], &stop_key/1)
+
+    # A worker's Claude takes a moment to exit after its pane closes; seen
+    # still running, it would count as someone working in the worktree.
+    claude = Enum.flat_map(closed_panes, & &1["agent_pids"])
+    wait_ms = Application.get_env(:hq, :cleanup_pane_exit_ms, @pane_exit_ms)
+    still = Hq.Cleanup.Stopper.wait_for_exit(claude, wait_ms)
+
+    wait_notes =
+      if still == [],
+        do: [],
+        else: [
+          "Claude still ran under a closed pane after #{div(wait_ms, 1000)} s " <>
+            "(pid #{Enum.join(still, ", ")}), so nothing of its worktree was stopped."
+        ]
+
+    second =
+      cond do
+        aborted -> {:error, "Herdr became unreachable mid-cleanup (#{aborted})"}
+        targets == [] or (MapSet.size(allowed) == 0 and MapSet.size(pane_pids) == 0) -> :none
+        true -> gather_and_plan(targets, plan.stop_opts)
+      end
+
+    {attempted, base, facts} =
+      case second do
+        {:ok, facts, again} ->
+          to_stop =
+            Enum.filter(again["stop"], fn i ->
+              MapSet.member?(allowed, stop_key(i)) or
+                (i["type"] == "process" and MapSet.member?(pane_pids, i["pid"]))
+            end)
+
+          {stop_now(to_stop, facts), again, facts}
+
+        _ ->
+          {[], first, nil}
+      end
+
+    done = MapSet.new(attempted, &stop_key/1)
+    names = MapSet.new(targets, & &1.name)
+
+    missed =
+      for i <- first["stop"], not MapSet.member?(done, stop_key(i)) do
+        Map.merge(i, why_not(i, second, names, facts, base))
+      end
+
+    blocked = blocked_roots(attempted ++ missed, plan.stop_targets)
+
+    second_notes =
+      case {second, first["stop"]} do
+        {{:error, why}, [_ | _]} -> ["The second check failed, so nothing was stopped: #{why}"]
+        _ -> []
+      end
+
+    section = %{
+      "executed" => true,
+      "stop" => Enum.sort_by(attempted ++ missed, &{not (&1["stray"] == true), &1["target"]}),
+      "kept" => base["kept"],
+      "unsure" => base["unsure"],
+      "shells" => base["shells"] || [],
+      "pane" => closed_panes,
+      "notes" => (base["notes"] || []) ++ wait_notes ++ second_notes
+    }
+
+    {section, blocked}
+  end
+
+  defp stop_key(%{"type" => "compose", "project" => p}), do: {:compose, p}
+  defp stop_key(%{"pid" => pid}), do: {:process, pid}
+
+  defp stop_now(items, facts) do
+    comm = Map.new(facts.processes || [], &{&1.pid, &1.comm})
+    procs = for i <- items, i["type"] == "process", do: %{pid: i["pid"], comm: comm[i["pid"]]}
+    projects = for i <- items, i["type"] == "compose", do: i["project"]
+
+    p_out = Hq.Cleanup.Stopper.stop_processes(procs)
+    c_out = Hq.Cleanup.Stopper.compose_down_all(projects)
+
+    Enum.map(items, fn
+      %{"type" => "compose"} = i ->
+        case c_out[i["project"]] do
+          :ok -> Map.put(i, "outcome", "stopped")
+          {:error, why} -> outcome(i, "failed", "docker compose down failed: #{why}")
+        end
+
+      i ->
+        case p_out[i["pid"]] do
+          {:stopped, :term} -> Map.put(i, "outcome", "stopped")
+          {:stopped, :kill} -> outcome(i, "stopped", "KILL")
+          :ended -> Map.put(i, "outcome", "ended")
+          {:skipped, why} -> outcome(i, "skipped", why)
+          {:failed, why} -> outcome(i, "failed", why)
+        end
+    end)
+  end
+
+  # Why an item the dry run listed was not stopped.
+  defp why_not(i, second, names, facts, base) do
+    cond do
+      match?({:error, _}, second) ->
+        {:error, why} = second
+        %{"outcome" => "skipped", "detail" => why}
+
+      not MapSet.member?(names, i["target"]) ->
+        %{"outcome" => "skipped", "detail" => "its pane was not closed"}
+
+      facts == nil ->
+        %{"outcome" => "skipped", "detail" => "it was not checked again"}
+
+      i["type"] == "compose" and facts.containers == nil ->
+        %{"outcome" => "skipped", "detail" => "the containers could not be read again"}
+
+      i["type"] == "compose" and not Enum.any?(facts.containers, &(&1.project == i["project"])) ->
+        %{"outcome" => "ended"}
+
+      i["type"] == "process" and facts.processes == nil ->
+        %{"outcome" => "skipped", "detail" => "the processes could not be read again"}
+
+      i["type"] == "process" and not Enum.any?(facts.processes, &(&1.pid == i["pid"])) ->
+        %{"outcome" => "ended"}
+
+      found = Enum.find(base["kept"] ++ base["unsure"], &(stop_key(&1) == stop_key(i))) ->
+        %{"outcome" => "skipped", "detail" => found["reason"]}
+
+      true ->
+        %{"outcome" => "skipped", "detail" => "the second check did not list it"}
+    end
+  end
+
+  defp outcome(i, outcome, detail), do: Map.merge(i, %{"outcome" => outcome, "detail" => detail})
+
+  defp not_stopped(%{"type" => "compose"} = i),
+    do: "#{i["project"]} (containers) did not stop: #{i["detail"]}"
+
+  defp not_stopped(i), do: "#{i["name"]} pid #{i["pid"]} did not stop: #{i["detail"]}"
 
   defp close_panes(panes) do
     {closed, aborted} =

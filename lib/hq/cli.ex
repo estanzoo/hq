@@ -131,20 +131,6 @@ defmodule Hq.CLI do
     end
   end
 
-  # HQ_WORKER_MODEL picks the model of workers spawned without --model, so an
-  # orchestrator can run one model (the default in ~/.claude/settings.json)
-  # and its workers another. It is read here, in the CLI, from the shell that
-  # runs `hq spawn`, so changing it needs no daemon restart. `--model` is a
-  # Claude Code flag, so the default only applies to claude workers.
-  defp default_model(%{"model" => _} = args), do: args
-
-  defp default_model(args) do
-    case {Map.get(args, "kind", "claude"), System.get_env("HQ_WORKER_MODEL")} do
-      {"claude", model} when model not in [nil, ""] -> Map.put(args, "model", model)
-      _ -> args
-    end
-  end
-
   # `hq cleanup` is destructive, so its parse is strict: an unknown flag (a
   # typo of `--yes`, say) or a stray positional argument is an error rather
   # than silently dropped -- and a dropped `--keep` would remove something
@@ -178,6 +164,20 @@ defmodule Hq.CLI do
   end
 
   def parse([verb | _]), do: {verb, %{}}
+
+  # HQ_WORKER_MODEL picks the model of workers spawned without --model, so an
+  # orchestrator can run one model (the default in ~/.claude/settings.json)
+  # and its workers another. It is read here, in the CLI, from the shell that
+  # runs `hq spawn`, so changing it needs no daemon restart. `--model` is a
+  # Claude Code flag, so the default only applies to claude workers.
+  defp default_model(%{"model" => _} = args), do: args
+
+  defp default_model(args) do
+    case {Map.get(args, "kind", "claude"), System.get_env("HQ_WORKER_MODEL")} do
+      {"claude", model} when model not in [nil, ""] -> Map.put(args, "model", model)
+      _ -> args
+    end
+  end
 
   # -- control socket -------------------------------------------------------
 
@@ -880,13 +880,14 @@ defmodule Hq.CLI do
       hq inbox                        what is queued for this pane
       hq release <name>               stop supervising (does not kill the agent)
       hq cleanup [flags]              end of a feature: close this orchestrator's
-                                      worker panes and remove their worktrees.
+                                      worker panes, stop what they left running
+                                      and remove their worktrees.
                                       DRY RUN unless --yes; prints the plan.
           --yes                       carry the plan out
           --keep <worker-or-dir>      protect something extra (repeatable)
           --include-unrecorded        also consider .worktree/<you>-* worktrees
                                       matched by name only (legacy runs)
-          --strays                    also plan for leftover processes and
+          --strays                    also stop leftover processes and
                                       containers of worktrees no worker covers
                                       Never closes your own pane, never deletes
                                       a branch, keeps any worktree whose branch

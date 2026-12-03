@@ -804,49 +804,277 @@ defmodule Hq.CleanupTest do
     end)
   end
 
-  # -- processes and containers (plan only) -------------------------------------
+  # -- processes and containers ---------------------------------------------------
 
-  defp with_facts(procs, cwds) do
-    prev = Application.get_env(:hq, :cleanup_stop_facts)
-    on_exit(fn -> Application.put_env(:hq, :cleanup_stop_facts, prev) end)
+  defp put_env!(key, value) do
+    prev = Application.get_env(:hq, key)
+    on_exit(fn -> Application.put_env(:hq, key, prev) end)
+    Application.put_env(:hq, key, value)
+  end
 
-    Application.put_env(:hq, :cleanup_stop_facts, fn ->
-      %{
-        processes:
-          for(
-            {pid, comm, mb} <- procs,
-            do: %{pid: pid, ppid: 1, comm: comm, args: comm, mem: mb * 1024 * 1024}
-          ),
-        cwds: cwds,
-        containers: [],
-        container_mem: %{},
-        tcp: %{listen: %{}, conns: []},
-        daemon_pid: 0,
-        notes: []
-      }
+  defp fact_procs(procs) do
+    for {pid, comm, mb} <- procs,
+        do: %{pid: pid, ppid: 1, comm: comm, args: comm, mem: mb * 1024 * 1024}
+  end
+
+  defp facts_map(procs, cwds, containers) do
+    %{
+      processes: procs,
+      cwds: cwds,
+      containers: containers,
+      container_mem: %{},
+      tcp: %{listen: %{}, conns: []},
+      daemon_pid: 0,
+      notes: []
+    }
+  end
+
+  defp with_facts(procs, cwds, containers \\ []) do
+    put_env!(:cleanup_stop_facts, fn -> facts_map(fact_procs(procs), cwds, containers) end)
+  end
+
+  # One set of facts per read: the plan, then the second check after the
+  # panes close (the last set repeats).
+  defp with_fact_reads(reads) do
+    {:ok, n} = Agent.start_link(fn -> 0 end)
+
+    put_env!(:cleanup_stop_facts, fn ->
+      i = Agent.get_and_update(n, &{&1, &1 + 1})
+      Enum.at(reads, i, List.last(reads))
     end)
   end
+
+  # A stand-in for the stopper's system calls. `alive` maps pid => executable
+  # for the processes that run; TERM ends them unless `stubborn: true`.
+  # `comm:` makes ps report another executable for a pid. Every signal and
+  # compose down is recorded.
+  defp fake_stopper(alive, opts \\ []) do
+    {:ok, state} = Agent.start_link(fn -> %{alive: Map.new(alive), signals: [], downs: []} end)
+    shown = Keyword.get(opts, :comm, %{})
+
+    put_env!(:cleanup_identity, fn pids ->
+      Agent.get(state, fn s ->
+        for {pid, comm} <- Map.take(s.alive, pids),
+            into: %{},
+            do: {pid, %{start: "t0", comm: shown[pid] || comm}}
+      end)
+    end)
+
+    put_env!(:cleanup_signal, fn pid, sig ->
+      Agent.update(state, fn s ->
+        s = %{s | signals: s.signals ++ [{pid, sig}]}
+        if opts[:stubborn], do: s, else: %{s | alive: Map.delete(s.alive, pid)}
+      end)
+    end)
+
+    put_env!(:cleanup_compose_down, fn name ->
+      Agent.update(state, &%{&1 | downs: &1.downs ++ [name]})
+      Keyword.get(opts, :down, :ok)
+    end)
+
+    put_env!(:cleanup_term_wait_ms, 30)
+    put_env!(:cleanup_kill_wait_ms, 30)
+    put_env!(:cleanup_poll_ms, 5)
+    state
+  end
+
+  defp signals(state), do: Agent.get(state, & &1.signals)
+  defp downs(state), do: Agent.get(state, & &1.downs)
 
   defp stop_pids(result, list),
     do: for(i <- (result["stop"] || %{})[list] || [], do: {i["pid"], i["target"]})
 
-  test "the plan lists what a retired worker leaves running, and --yes stops nothing yet",
+  defp outcomes(result),
+    do:
+      for(i <- result["stop"]["stop"], do: {i["pid"] || i["project"], i["outcome"], i["detail"]})
+
+  test "--yes stops what the worker left running, then removes its worktree",
        %{fake: fake, repo: repo} do
     wt = worktree!(repo, "boss-1")
     worker!("boss-1", "w2:p1", wt)
     agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
     with_facts([{10, "node", 300}], %{10 => Path.join(wt, "app")})
+    stopper = fake_stopper(%{10 => "node"})
 
     assert {:ok, dry} = cleanup(repo)
     assert stop_pids(dry, "stop") == [{10, "boss-1"}]
     text = Hq.Cleanup.render(dry)
-    assert text =~ "a plan only: this version of hq stops none of them"
-    assert text =~ "would stop (1, 300 MB):"
-    assert String.ends_with?(text, "hq cleanup --yes")
+    assert text =~ "processes and containers:\n  would stop (1, 300 MB):"
+    refute text =~ "plan only"
+    assert signals(stopper) == []
 
     assert {:ok, done} = cleanup(repo, %{"yes" => true})
-    assert stop_pids(done, "stop") == [{10, "boss-1"}]
-    assert Hq.Cleanup.render(done) =~ "a plan only"
+    assert signals(stopper) == [{10, "TERM"}]
+    assert outcomes(done) == [{10, "stopped", nil}]
+    assert item(done, wt)["action"] == "removed"
+    assert Hq.Runs.for_parent("boss") == []
+    assert Hq.Cleanup.render(done) =~ "stopped (1, 300 MB):"
+  end
+
+  test "a process that does not stop keeps the worktree and the worker's record",
+       %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
+    with_facts([{10, "node", 300}], %{10 => Path.join(wt, "app")})
+    stopper = fake_stopper(%{10 => "node"}, stubborn: true)
+
+    assert {:ok, done} = cleanup(repo, %{"yes" => true})
+    assert signals(stopper) == [{10, "TERM"}, {10, "KILL"}]
+    assert [{10, "failed", "still runs after a forced stop (KILL)"}] = outcomes(done)
+
+    assert %{"action" => "kept", "reasons" => [reason]} = item(done, wt)
+    assert reason =~ "node pid 10 did not stop"
+    assert File.dir?(wt)
+    assert [%{"name" => "boss-1"}] = Hq.Runs.for_parent("boss")
+    assert Hq.Cleanup.render(done) =~ "could not stop (1):"
+  end
+
+  test "a pid that now runs another program is not signalled, and the worktree stays",
+       %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
+    with_facts([{10, "node", 300}], %{10 => Path.join(wt, "app")})
+    stopper = fake_stopper(%{10 => "node"}, comm: %{10 => "/usr/bin/python3"})
+
+    assert {:ok, done} = cleanup(repo, %{"yes" => true})
+    assert signals(stopper) == []
+    assert [{10, "skipped", "pid 10 now runs python3"}] = outcomes(done)
+    assert item(done, wt)["action"] == "kept"
+  end
+
+  test "the worker's own Compose project goes down by its name; a shared one stays",
+       %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
+
+    c = fn id, project, dir ->
+      %{id: id, name: id, project: project, service: "db", working_dir: dir, ports: []}
+    end
+
+    containers = [
+      c.("a1", "app-boss-1", Path.join(wt, "app")),
+      c.("h1", "tools", Path.join(wt, "tools"))
+    ]
+
+    with_facts([], %{}, containers)
+    stopper = fake_stopper(%{})
+
+    assert {:ok, done} = cleanup(repo, %{"yes" => true})
+    assert downs(stopper) == ["app-boss-1"]
+    assert outcomes(done) == [{"app-boss-1", "stopped", nil}]
+    assert [%{"project" => "tools"}] = done["stop"]["kept"]
+    assert item(done, wt)["action"] == "removed"
+  end
+
+  test "a failed compose down keeps the worktree", %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
+
+    with_facts([], %{}, [
+      %{
+        id: "a1",
+        name: "a1",
+        project: "app-boss-1",
+        service: "db",
+        working_dir: Path.join(wt, "app"),
+        ports: []
+      }
+    ])
+
+    fake_stopper(%{}, down: {:error, "exited 1: daemon not running"})
+
+    assert {:ok, done} = cleanup(repo, %{"yes" => true})
+
+    assert [{"app-boss-1", "failed", "docker compose down failed: exited 1: daemon not running"}] =
+             outcomes(done)
+
+    assert item(done, wt)["action"] == "kept"
+  end
+
+  test "a fault in the stop step keeps the worktree; the panes and the rest go on",
+       %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
+    with_facts([{10, "node", 300}], %{10 => Path.join(wt, "app")})
+    fake_stopper(%{10 => "node"})
+    put_env!(:cleanup_signal, fn _, _ -> throw(:kill_broke) end)
+
+    assert {:ok, done} = cleanup(repo, %{"yes" => true})
+    assert pane(done, "boss-1")["action"] == "closed"
+    assert [{10, "skipped", "the stop step failed: " <> _}] = outcomes(done)
+    assert item(done, wt)["action"] == "kept"
+    assert Enum.any?(done["stop"]["notes"], &(&1 =~ "The stop step failed part way"))
+  end
+
+  test "a pane that did not close stops nothing of its worker", %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
+    FakeHerdr.stub_error(fake, "pane.close", %{"code" => "busy", "message" => "pane is busy"})
+    with_facts([{10, "node", 300}], %{10 => Path.join(wt, "app")})
+    stopper = fake_stopper(%{10 => "node"})
+
+    assert {:ok, done} = cleanup(repo, %{"yes" => true})
+    assert signals(stopper) == []
+    assert outcomes(done) == [{10, "skipped", "its pane was not closed"}]
+    assert item(done, wt)["action"] == "kept"
+  end
+
+  test "a process that outlives its closed pane is stopped too", %{fake: fake, repo: repo} do
+    wt = worktree!(repo, "boss-1")
+    worker!("boss-1", "w2:p1", wt)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-1", "w2:p1", "idle"}])
+
+    FakeHerdr.stub(fake, "pane.process_info", %{
+      "type" => "pane_process_info",
+      "process_info" => %{"shell_pid" => 20}
+    })
+
+    mib = 1024 * 1024
+    shell = %{pid: 20, ppid: 1, comm: "-zsh", args: "-zsh", mem: 4 * mib}
+    under = %{pid: 21, ppid: 20, comm: "node", args: "node dev", mem: 200 * mib}
+    cwds = %{20 => wt, 21 => wt}
+
+    # Under the pane before the close; on its own (parent gone) after it.
+    with_fact_reads([
+      facts_map([shell, under], cwds, []),
+      facts_map([%{under | ppid: 1}], %{21 => wt}, [])
+    ])
+
+    stopper = fake_stopper(%{21 => "node"})
+
+    assert {:ok, dry} = cleanup(repo)
+    assert dry["stop"]["stop"] == []
+    assert [%{"target" => "boss-1", "count" => 2}] = dry["stop"]["pane"]
+
+    assert {:ok, done} = cleanup(repo, %{"yes" => true})
+    assert signals(stopper) == [{21, "TERM"}]
+    assert outcomes(done) == [{21, "stopped", nil}]
+    assert item(done, wt)["action"] == "removed"
+  end
+
+  test "the orchestrator's feature worktree is its own: never a stray, nothing of it stopped",
+       %{fake: fake, repo: repo} do
+    feature = worktree!(repo, "boss", "feat/the-feature")
+    worker!("boss-2", "w3:p1", feature)
+    agents!(fake, [{"boss", @caller_pane, "idle"}, {"boss-2", "w3:p1", "idle"}])
+    with_facts([{10, "node", 300}], %{10 => feature})
+    stopper = fake_stopper(%{10 => "node"})
+
+    assert {:ok, dry} = cleanup(repo, %{"strays" => true})
+    assert %{"action" => "kept", "reasons" => reasons} = item(dry, feature)
+    assert "orchestrator's own worktree" in reasons
+    assert dry["stop"]["stop"] == [] and dry["stop"]["unsure"] == []
+
+    assert {:ok, _done} = cleanup(repo, %{"yes" => true, "strays" => true})
+    assert signals(stopper) == []
+    assert File.dir?(feature)
+    assert Hq.Runs.for_parent("boss") == []
   end
 
   test "a fault in the process plan leaves the pane and worktree plan intact",

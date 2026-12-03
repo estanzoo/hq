@@ -4,12 +4,11 @@ defmodule Hq.Cleanup.Stop do
   retired worker: what keeps running after its pane closes (a build daemon,
   a dev server, the worker's containers).
 
-  **This version only plans.** `hq cleanup` shows the plan; nothing is
-  stopped yet.
-
   `plan/3` is a pure function of the facts `gather/0` reads, so tests and a
-  read-only check can run it. Every rule is general: no rule names a
-  service, a tool or a repository.
+  read-only check can run it. `hq cleanup --yes` plans a second time after
+  the panes close and stops only what both plans list (see `Hq.Cleanup`);
+  `Hq.Cleanup.Stopper` does the stopping. Every rule is general: no rule
+  names a service, a tool or a repository.
 
   A **process** belongs to a target (a retired worker, or a leftover worktree
   with `--strays`) when:
@@ -164,11 +163,11 @@ defmodule Hq.Cleanup.Stop do
     notes =
       facts.notes ++
         if(facts.processes == nil or facts.cwds == nil,
-          do: ["No process would be stopped: the processes or their folders could not be read."],
+          do: ["No process is stopped: the processes or their folders could not be read."],
           else: []
         ) ++
         if facts.containers == nil,
-          do: ["No container would be stopped: the containers could not be read."],
+          do: ["No container is stopped: the containers could not be read."],
           else: []
 
     %{
@@ -176,11 +175,12 @@ defmodule Hq.Cleanup.Stop do
       "kept" => sort(procs_out.kept ++ compose_out.kept),
       "unsure" => sort(procs_out.unsure ++ compose_out.unsure),
       "pane" => procs_out.pane,
+      "shells" => procs_out.shells,
       "notes" => notes
     }
   end
 
-  defp empty_procs, do: %{stop: [], kept: [], unsure: [], pane: []}
+  defp empty_procs, do: %{stop: [], kept: [], unsure: [], pane: [], shells: []}
 
   # A Claude session whose folder is in the target's worktree, and that does
   # not run under the target's own pane, means someone works there: nothing
@@ -331,19 +331,40 @@ defmodule Hq.Cleanup.Stop do
       for({pid, t, ev, {:unsure, r}} <- unsure_kept, do: Map.put(item.(pid, t, ev), "reason", r)) ++
         unsure_processes(procs, cwd, kind, protected, gone_pids, matched, opts, item)
 
+    # The shell of an open terminal pane (a shell that Herdr or a terminal
+    # app started) is never stopped, and one line lists them all.
+    shell? = fn i -> terminal_shell?(by_pid[i["pid"]], protected) end
+    {shells_kept, kept_items} = Enum.split_with(kept_items, shell?)
+    {shells_unsure, unsure_items} = Enum.split_with(unsure_items, shell?)
+
+    shells =
+      for i <- shells_kept ++ shells_unsure,
+          do: %{"target" => i["target"], "stray" => i["stray"], "pid" => i["pid"]}
+
     pane =
       for t <- targets, pids = MapSet.to_list(tree[t.name]), pids != [] do
         %{
           "target" => t.name,
           "count" => length(pids),
-          "bytes" => pids |> Enum.map(&(by_pid[&1] || %{mem: 0}).mem) |> Enum.sum()
+          "bytes" => pids |> Enum.map(&(by_pid[&1] || %{mem: 0}).mem) |> Enum.sum(),
+          "pids" => Enum.sort(pids),
+          "agent_pids" => pids |> Enum.filter(&(kind[&1] == "agent")) |> Enum.sort()
         }
       end
 
     stop_pids = MapSet.new(stop, &elem(&1, 0))
 
-    {%{stop: stop_items, kept: kept_items, unsure: unsure_items, pane: pane}, stop_pids,
-     gone_pids}
+    {%{stop: stop_items, kept: kept_items, unsure: unsure_items, pane: pane, shells: shells},
+     stop_pids, gone_pids}
+  end
+
+  @shells ~w(sh bash zsh fish dash ksh tcsh csh nu)
+
+  defp terminal_shell?(nil, _protected), do: false
+
+  defp terminal_shell?(p, protected) do
+    MapSet.member?(protected, p.ppid) and
+      (p.comm |> String.trim_leading("-") |> Path.basename()) in @shells
   end
 
   # The "started by" and "in use" rules depend on what else stops, so they
@@ -596,8 +617,9 @@ defmodule Hq.Cleanup.Stop do
   # -- text ----------------------------------------------------------------------------------
 
   @doc """
-  The plan's section in `hq cleanup`'s output, or nil when there was
-  nothing to check.
+  The section of `hq cleanup`'s output for processes and containers: the
+  plan, or what `--yes` did when the plan has `"executed"`. nil when there
+  was nothing to check.
   """
   @spec render(map() | nil) :: String.t() | nil
   def render(nil), do: nil
@@ -607,15 +629,30 @@ defmodule Hq.Cleanup.Stop do
     kept = plan["kept"] || []
     unsure = plan["unsure"] || []
     pane = plan["pane"] || []
+    executed? = plan["executed"] == true
 
-    title =
-      "processes and containers (a plan only: this version of hq stops none of them):"
+    pane_line = fn p ->
+      "#{pad(p["target"], 20)} #{p["count"]} processes, #{Hq.Mem.bytes(p["bytes"])}"
+    end
+
+    head =
+      if executed? do
+        {done, missed} = Enum.split_with(stop, &(&1["outcome"] in ["stopped", "ended"]))
+
+        group("stopped (#{length(done)}, #{total(done)})", done, &(item_line(&1) <> outcome(&1))) ++
+          group(
+            "could not stop (#{length(missed)})",
+            missed,
+            &(item_line(&1) <> "  " <> (&1["detail"] || &1["outcome"]))
+          ) ++
+          group("ended with their panes", pane, pane_line)
+      else
+        group("would stop (#{length(stop)}, #{total(stop)})", stop, &item_line/1) ++
+          group("end with their panes", pane, pane_line)
+      end
 
     lines =
-      group("would stop (#{length(stop)}, #{total(stop)})", stop, &item_line/1) ++
-        group("end with their panes", pane, fn p ->
-          "#{pad(p["target"], 20)} #{p["count"]} processes, #{Hq.Mem.bytes(p["bytes"])}"
-        end) ++
+      head ++
         group(
           "not stopped (#{length(kept)})",
           kept,
@@ -626,10 +663,27 @@ defmodule Hq.Cleanup.Stop do
           unsure,
           &(item_line(&1) <> "  " <> &1["reason"])
         ) ++
+        shells_line(plan["shells"] || []) ++
         Enum.map(plan["notes"] || [], &"  note: #{&1}")
 
     lines = if lines == [], do: ["  nothing found"], else: lines
-    Enum.join([title | lines], "\n") <> "\n"
+    Enum.join(["processes and containers:" | lines], "\n") <> "\n"
+  end
+
+  defp outcome(%{"outcome" => "ended"}), do: "  had already ended"
+  defp outcome(%{"type" => "compose"}), do: "  compose down, volumes kept"
+  defp outcome(%{"detail" => "KILL"}), do: "  forced (KILL) after TERM"
+  defp outcome(_), do: ""
+
+  defp shells_line([]), do: []
+
+  defp shells_line(shells) do
+    names = shells |> Enum.map(& &1["target"]) |> Enum.uniq() |> Enum.sort()
+
+    [
+      "  open terminal shells, never stopped (close their panes yourself) " <>
+        "(#{length(shells)}): " <> Enum.join(names, ", ")
+    ]
   end
 
   defp group(_title, [], _fun), do: []

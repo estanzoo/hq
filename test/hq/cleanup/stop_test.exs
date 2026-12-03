@@ -219,13 +219,15 @@ defmodule Hq.Cleanup.StopTest do
       f = facts([p(500, 1, "herdr") | procs], %{82 => "#{@r}/a"}, tcp: tcp)
       r = plan([target("a", shell_pids: [80])], f)
       assert pids(r["stop"]) == [82]
-      assert r["pane"] == [%{"target" => "a", "count" => 2, "bytes" => 305 * @mib}]
+      assert [%{"target" => "a", "count" => 2, "bytes" => bytes} = pane] = r["pane"]
+      assert bytes == 305 * @mib
+      assert pane["pids"] == [80, 81] and pane["agent_pids"] == [81]
     end
 
     test "nothing is stopped when the processes or their folders could not be read" do
       r = plan([target("a")], facts(nil, %{}))
       assert r["stop"] == []
-      assert Enum.any?(r["notes"], &(&1 =~ "No process would be stopped"))
+      assert Enum.any?(r["notes"], &(&1 =~ "No process is stopped"))
 
       r = plan([target("a")], facts([p(1, 0, "x")], nil))
       assert r["stop"] == []
@@ -372,11 +374,99 @@ defmodule Hq.Cleanup.StopTest do
     test "containers that could not be read stop nothing, with a note" do
       r = plan([target("a")], facts([], %{}, containers: nil))
       assert r["stop"] == [] and r["kept"] == []
-      assert Enum.any?(r["notes"], &(&1 =~ "No container would be stopped"))
+      assert Enum.any?(r["notes"], &(&1 =~ "No container is stopped"))
     end
   end
 
-  test "the text says it is a plan only, and lists each group" do
+  test "the shell of an open terminal pane is never stopped, and one line lists them" do
+    procs = [
+      p(500, 1, "herdr"),
+      p(501, 500, "-zsh", 4),
+      p(502, 501, "claude"),
+      p(510, 500, "-zsh", 4),
+      p(511, 510, "node", 200),
+      p(520, 500, "-zsh", 4)
+    ]
+
+    cwds = %{501 => "/repo", 510 => "#{@r}/old", 511 => "#{@r}/old", 520 => "#{@r}/mine"}
+
+    r =
+      plan([target("old", stray: true)], facts(procs, cwds),
+        unsure: [{"#{@r}/mine", "hq has no record of this worktree"}]
+      )
+
+    assert r["stop"] == []
+    assert Enum.sort(Enum.map(r["shells"], & &1["pid"])) == [510, 520]
+    assert pids(r["kept"]) == [511]
+    assert reason(r, 511) == "started by -zsh (pid 510), which keeps running"
+    assert r["unsure"] == []
+
+    assert Stop.render(r) =~
+             "open terminal shells, never stopped (close their panes yourself) (2): mine, old"
+  end
+
+  test "after --yes, the text says what stopped and what could not" do
+    executed = %{
+      "executed" => true,
+      "stop" => [
+        %{
+          "target" => "a",
+          "type" => "process",
+          "pid" => 10,
+          "name" => "node",
+          "bytes" => 300 * @mib,
+          "outcome" => "stopped"
+        },
+        %{
+          "target" => "a",
+          "type" => "process",
+          "pid" => 11,
+          "name" => "java",
+          "bytes" => 100 * @mib,
+          "outcome" => "stopped",
+          "detail" => "KILL"
+        },
+        %{
+          "target" => "a",
+          "type" => "process",
+          "pid" => 12,
+          "name" => "ruby",
+          "bytes" => 0,
+          "outcome" => "ended"
+        },
+        %{
+          "target" => "a",
+          "type" => "compose",
+          "project" => "x-a",
+          "services" => ["db"],
+          "bytes" => @mib,
+          "outcome" => "stopped"
+        },
+        %{
+          "target" => "a",
+          "type" => "process",
+          "pid" => 13,
+          "name" => "go",
+          "bytes" => 0,
+          "outcome" => "failed",
+          "detail" => "still runs after a forced stop (KILL)"
+        }
+      ],
+      "pane" => [%{"target" => "a", "count" => 2, "bytes" => 5 * @mib}]
+    }
+
+    text = Stop.render(executed)
+    assert text =~ "stopped (4, 401 MB):"
+    assert text =~ ~r/java pid 11 .* forced \(KILL\) after TERM/
+    assert text =~ ~r/ruby pid 12 .* had already ended/
+    assert text =~ ~r/x-a: db \(containers\) .* compose down, volumes kept/
+    assert text =~ "could not stop (1):"
+    assert text =~ ~r/go pid 13 .* still runs after a forced stop \(KILL\)/
+    assert text =~ "ended with their panes:"
+    refute text =~ "would stop"
+  end
+
+  test "the text lists each group" do
     editor = "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"
 
     f =
@@ -387,7 +477,8 @@ defmodule Hq.Cleanup.StopTest do
       })
 
     text = Stop.render(plan([target("a")], f))
-    assert text =~ "a plan only: this version of hq stops none of them"
+    assert text =~ "processes and containers:\n"
+    refute text =~ "plan only"
     assert text =~ "would stop (1, 300 MB):"
     assert text =~ ~r/a\s+node pid 10\s+300 MB  by folder/
     assert text =~ "not stopped (1):"

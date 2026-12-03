@@ -19,8 +19,15 @@ config :hq, stop_fun: fn -> :ok end, signal_fun: fn _pid -> :ok end
 config :logger, level: :warning
 
 # `hq cleanup` reads the machine's processes, containers and connections to
-# plan what it would stop. No test may read (or, later, stop) the real ones:
-# tests that need facts pass their own.
+# plan what it stops, and `--yes` signals processes and runs `docker compose
+# down`. No test may read or stop the real ones: tests that need facts or
+# want to see the calls pass their own. The identity stand-in reports every
+# pid as gone, so even a stop that slips through signals nothing.
+config :hq,
+  cleanup_identity: fn _pids -> %{} end,
+  cleanup_signal: fn _pid, _sig -> :ok end,
+  cleanup_compose_down: fn _name -> :ok end
+
 config :hq,
   cleanup_stop_facts: fn ->
     %{

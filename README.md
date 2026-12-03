@@ -92,8 +92,9 @@ hq mem                          memory of each worker and what it is for
 hq mem --notify                 send the memory alert now, as a test
 hq inbox                        what is queued for this pane
 hq release <name>               stop supervising (does not kill the agent)
-hq cleanup [flags]              close this orchestrator's worker panes and
-                                remove their worktrees (DRY RUN unless --yes)
+hq cleanup [flags]              close this orchestrator's worker panes, stop
+                                what they left running and remove their
+                                worktrees (DRY RUN unless --yes)
     --yes --keep <worker-or-dir> --include-unrecorded --strays
 hq stop                         stop the daemon (safe; never pkill/killall)
 hq restart                      stop the daemon, then start a fresh one
@@ -124,7 +125,8 @@ branch, and it removes worktrees only with plain `git worktree remove`
 - any worktree whose branch is on `origin`, checked with `git ls-remote`.
   Workers never push, so that branch is the one pushed for the PR. If origin
   cannot be reached, local refs decide, and the plan says so.
-- dirty worktrees, the primary checkout and the orchestrator's own worktree.
+- dirty worktrees, the primary checkout and the orchestrator's own worktree:
+  the one it runs in, and its feature worktree `.worktree/<orchestrator>`.
 - worktrees still in use by another session.
 - anything named in `--keep`.
 - any pane whose agent is not idle, and any pane Herdr will only close with
@@ -134,10 +136,10 @@ If Herdr cannot be reached, nothing is closed and nothing is removed.
 `--include-unrecorded` also considers `.worktree/<orchestrator>-*` worktrees
 from before the record existed, and marks them as matched by name only.
 
-The plan also lists the processes and containers that each retired worker
-leaves running after its pane closes: a build daemon, a dev server, the
-worker's own Compose project. **For now this is a plan only: hq stops none
-of them.** A worker counts as retired when its pane closes (or is gone) and
+It also stops the processes and containers that each retired worker leaves
+running after its pane closes: a build daemon, a dev server, the worker's
+own Compose project. The plan lists each one. A worker counts as retired
+when its pane closes (or is gone) and
 its worktree is removed, or kept only because it is dirty, locked, detached
 or pushed. A process belongs to it when its folder is in the worktree, or
 when it is a build or test process with the most of its open files there,
@@ -156,7 +158,9 @@ not stopped when:
 
 A build daemon that also serves other worktrees is kept only while a build
 is connected to it. An idle one stops, and the next build starts a new
-one. The plan shows the other checkouts where it has files open.
+one. The plan shows the other checkouts where it has files open. The shell
+of an open terminal pane is never stopped; the plan lists those on one
+line, so you can close the panes yourself.
 
 A Compose project belongs to the worker when all its containers started in
 the worktree, and its name is made from the worktree's name (the folder's
@@ -168,7 +172,19 @@ only once on the machine and others may share it: it is kept.
 covers. A leftover counts only when hq recorded it for an orchestrator that
 is gone, or it is named after you. Every other leftover (named after
 another orchestrator, recorded for a live one or for no orchestrator, or
-with no record) is shown as "not sure" and never stopped.
+with no record) is shown as "not sure" and never stopped. `--strays` stops
+processes and containers only; it closes no pane and removes no worktree.
+
+With `--yes`, cleanup closes the panes first and waits up to 15 s for
+their Claude sessions to end. Then it reads the processes and containers a
+second time and stops an item only when both readings list it, or when it
+ran under a closed pane and still runs without it. A process gets TERM;
+one that still runs after 10 s gets KILL. Before each signal, hq checks
+that the pid still runs the same program, started at the same time. A
+Compose project goes down with `docker compose -p <name> down`, from `/`
+and without `-v`, so its volumes and data stay. Stops come before worktree
+removal: a worktree with an item that did not stop is kept, with the
+worker's record, so the next cleanup finds it again.
 
 The `skills/hq/` directory installs as a Claude Code skill so an orchestrating
 session can read the workflow itself — see `skills/hq/SKILL.md`.

@@ -108,8 +108,12 @@ defmodule Hq.Mem.AlertTest do
         fakes(
           notify: fn _, _ -> {:error, "osascript: execution error"} end,
           token: fn
-            "w1:p1", _ -> {:error, "herdr: pane not found"}
-            pane, text -> send(me, {:token, pane, text}) && :ok
+            "w1:p1", _ ->
+              {:error, "herdr: pane not found"}
+
+            pane, text ->
+              send(me, {:token, pane, text})
+              :ok
           end
         )
       )

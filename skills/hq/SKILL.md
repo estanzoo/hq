@@ -171,13 +171,22 @@ merges branches. Merging, when a task needs it, is your job.
 ### 1. Read the epic and its dependency graph
 
 ```bash
-BR="br --db $HOME/beads-planning/.beads/beads.db"
-$BR show <epic>            # what the epic is
-$BR dep tree <epic>        # the whole graph: which task waits on which
-$BR dep list <task>        # what one task waits on (its dependencies)
+br --db ~/beads-planning/.beads/beads.db show <epic>       # what the epic is
+br --db ~/beads-planning/.beads/beads.db dep tree <epic>   # which task waits on which
+br --db ~/beads-planning/.beads/beads.db dep list <task>   # what one task waits on
 ```
 
+Write `--db` in every `br` command. Do not put it in a shell variable: each
+Bash call starts a new shell, so the variable is gone in the next call, and
+zsh does not split `$VAR` into a command and its arguments.
+
 The dependency graph decides everything below. Read it before spawning anyone.
+
+**Check the beads before you spawn.** Load the `br` skill and run its section 6
+("Before any worker starts") on the epic: `br lint` reports nothing, every
+"every / all / never" list comes from a code search, every open decision is
+settled. A gap in a bead becomes a fix round for its worker. Fix the beads
+first, with a read-only research worker if a list is missing.
 
 ### 2. Set up your feature worktree
 
@@ -205,7 +214,7 @@ place instead of on whichever worker happened to run last.
   ```
 
 This worktree is yours. Never spawn a worker into it, and `hq cleanup` never
-removes it. **Ledger:** record `feature_branch` and `feature_worktree` now.
+removes it or stops anything in it. **Ledger:** record `feature_branch` and `feature_worktree` now.
 
 ### 3. One rule: every task gets its own worktree, based on its dependencies
 
@@ -358,7 +367,8 @@ finished result in `.worktree/<your-name>`.
 1. **Check your feature worktree is clean** — `git -C .worktree/<your-name>
    status --short` must print nothing. If it doesn't, stop and ask.
 2. **Find the final tasks:** the ones nothing else depends on
-   (`$BR dep list <task> --direction up` prints nothing). Usually there is
+   (`br --db ~/beads-planning/.beads/beads.db dep list <task> --direction up`
+   prints nothing). Usually there is
    exactly one — the task that depends on everything else, directly or
    through the chain.
 3. **One final task — fast-forward onto it:**
@@ -412,11 +422,12 @@ own initiative; pass each only when the user asks for it:
 - `--include-unrecorded` also considers `.worktree/<your-name>-*` worktrees
   from runs older than hq's spawn record. They are matched by name only, so
   they are marked as such in the plan for the user to check.
-- `--strays` also plans for leftover processes and containers of worktrees
+- `--strays` also stops leftover processes and containers of worktrees
   that no worker of yours covers.
 
-The plan also lists the processes and containers your retired workers leave
-running. For now that part is a plan only: hq stops none of them.
+Cleanup also stops the processes and containers your retired workers leave
+running (a build daemon, a dev server, their own Compose project). The plan
+lists each one, and what it keeps and why.
 
 What it will and will not do:
 
