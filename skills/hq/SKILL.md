@@ -91,7 +91,8 @@ and `collection` = `epics`; your document id is the epic's bead id.
   under `questions.<id>`. An `update` merges nested objects, so writing one
   worker, or one field of one worker, never touches the others. Never resend
   the whole `workers`, `sessions` or `questions` map — you would overwrite
-  entries you did not mean to change.
+  entries you did not mean to change. The one exception is the priorities in
+  write 7.
 - **Time** is ISO 8601 UTC: `date -u +%Y-%m-%dT%H:%M:%SZ`.
 - **Your session id** is `$CLAUDE_CODE_SESSION_ID` (`echo $CLAUDE_CODE_SESSION_ID`).
   It is what lets the user reopen this conversation later, so always record it.
@@ -175,8 +176,10 @@ reads the open ones on the ledger page and answers in the chat. `update`:
       "options": ["yes", "no"],
       "recommended": "yes",
       "status": "open",
+      "priority": 1,
       "asked_at": "<now>"
-    }
+    },
+    "247": { "priority": 2 }
   }
 }
 ```
@@ -195,6 +198,14 @@ reads the open ones on the ledger page and answers in the chat. `update`:
   also set `replaced_by` to the new id, and give the new one its own entry.
 - Never write secrets, keys, tokens or personal data (body measurements,
   health, addresses) into an entry. Say what is needed, not the value.
+- `priority` is an integer, 1 = first, and only open entries have it. Each
+  time you write a question entry (a new item, an answer, a dropped item),
+  number every open entry again in the same `update`, 1 to n with no gap.
+  This is the one write that names several entries: for the other open
+  entries send only `priority`, never the whole map.
+- Order: first what blocks a worker now, then what the owner's next step
+  needs, then the rest; a deadline moves an item up.
+- A closed entry loses its priority: `"priority": {"__delete__": true}`.
 
 **If you do not have the `ArtifactData` tool,** do not skip the record.
 Append each write, the question writes included, as one JSON line —
