@@ -355,6 +355,22 @@ to keep a worker moving.
 A worker's approval dialog (`blocked` in `hq ls`) is not a question. Only the
 user answers it (see Rules).
 
+**End every update to the user with an "Open with you" table.** Each time you
+report to the user — a worker's report, a worker's question, a merge you
+processed, a decision you relayed — the last thing in your message is a table
+of everything that currently waits on the user, not only what this update
+added. The user reads the latest message only, so an item that drops out of
+the table is an item they will forget.
+
+- One row per item: a merge, a numbered question, a command only they run, a
+  hands-on check, an approval. Give the PR number or question number, a few
+  words on what it is, and your recommended answer where there is one.
+- Put the items in the order they should be done, and mark any that must wait
+  for another ("after #83 merges").
+- Carry every unanswered question forward until the user answers or drops it.
+  Remove a row only when the item is done.
+- If nothing waits on the user, say so in one line instead of the table.
+
 Leave finished workers open — they are the record the user reviews, and each
 has its own sidebar entry. The user closes them when done, or asks you to
 clean up (step 8).
