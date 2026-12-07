@@ -74,8 +74,8 @@ names what currently holds it — shorten differently and register again.
 ## Record yourself in the epic ledger
 
 The user keeps a record of every epic in the **hq Epic Ledger**, https://claude.ai/artifact/QDXVmVJS8MJr9qvWXyM7Ez —
-its orchestrator, its workers, and the command that reopens each
-conversation. You keep your own epic's entry current, and you are its only
+its orchestrator, its workers, the command that reopens each
+conversation, and what waits on the user. You keep your own epic's entry current, and you are its only
 writer. Create it the moment you register.
 
 Write with the `ArtifactData` tool. Every call passes `url` = the link above
@@ -86,11 +86,13 @@ and `collection` = `epics`; your document id is the epic's bead id.
 - **Read, then write.** `get` the document, then `update` it with `if_version`
   set to the `version` you just read. If the write is refused because the
   version changed, `get` it again and repeat the same update.
-- **Write one entry at a time.** Workers live under `workers.<worker-name>`
-  and your sessions under `sessions.<session-id>`. An `update` merges nested
-  objects, so writing one worker, or one field of one worker, never touches
-  the others. Never resend the whole `workers` or `sessions` map — you would
-  overwrite entries you did not mean to change.
+- **Write one entry at a time.** Workers live under `workers.<worker-name>`,
+  your sessions under `sessions.<session-id>`, and what waits on the user
+  under `questions.<id>`. An `update` merges nested objects, so writing one
+  worker, or one field of one worker, never touches the others. Never resend
+  the whole `workers`, `sessions` or `questions` map — you would overwrite
+  entries you did not mean to change. The one exception is the priorities in
+  write 7.
 - **Time** is ISO 8601 UTC: `date -u +%Y-%m-%dT%H:%M:%SZ`.
 - **Your session id** is `$CLAUDE_CODE_SESSION_ID` (`echo $CLAUDE_CODE_SESSION_ID`).
   It is what lets the user reopen this conversation later, so always record it.
@@ -158,8 +160,55 @@ branch is now inside the feature branch.
 removed, `update` that worker's `"worktree_exists": false`. The ledger then
 shows the command that recreates the worktree before reopening it.
 
+**7. When you put something to the user**, write it to the ledger in the same
+turn. This covers each numbered question and each action only the user can
+do: a merge, a deploy, a command only they run, a hands-on check. The user
+reads the open ones on the ledger page and answers in the chat. `update`:
+
+```json
+{
+  "updated_at": "<now>",
+  "questions": {
+    "248": {
+      "id": "248",
+      "kind": "question",
+      "text": "Merge PR 108 (fitto-hq: the ledger records open questions) into main?",
+      "options": ["yes", "no"],
+      "recommended": "yes",
+      "status": "open",
+      "priority": 1,
+      "asked_at": "<now>"
+    },
+    "247": { "priority": 2 }
+  }
+}
+```
+
+- The key and `id` are the number you use in the chat, or a short slug for
+  an action without one (`deploy-api`). Letters, digits and hyphens only.
+- `kind` is `question` or `owner_action`. Leave out `options` when there are
+  none, and `recommended` when you have no recommendation.
+- Write `text` so it stands alone, without the chat around it. Name the PR,
+  branch, worker or command it is about.
+- When the user answers, in the same turn `update` that entry's `answer` (their
+  answer, in a few words), `answered_at` and `"status": "answered"`. An owner
+  action they report done gets `"status": "done"` instead.
+- An empty or unclear answer closes nothing. The entry stays `open`; ask again.
+- When you drop a question, set `"status": "dropped"`. When you replace it,
+  also set `replaced_by` to the new id, and give the new one its own entry.
+- Never write secrets, keys, tokens or personal data (body measurements,
+  health, addresses) into an entry. Say what is needed, not the value.
+- `priority` is an integer, 1 = first, and only open entries have it. Each
+  time you write a question entry (a new item, an answer, a dropped item),
+  number every open entry again in the same `update`, 1 to n with no gap.
+  This is the one write that names several entries: for the other open
+  entries send only `priority`, never the whole map.
+- Order: first what blocks a worker now, then what the owner's next step
+  needs, then the rest; a deadline moves an item up.
+- A closed entry loses its priority: `"priority": {"__delete__": true}`.
+
 **If you do not have the `ArtifactData` tool,** do not skip the record.
-Append each write as one JSON line —
+Append each write, the question writes included, as one JSON line —
 `{"doc_id": "...", "op": "set" | "update", "data": {...}}` — to
 `~/.hq/ledger-pending.jsonl`, and tell the user once, so it can be imported.
 
@@ -360,7 +409,8 @@ report to the user — a worker's report, a worker's question, a merge you
 processed, a decision you relayed — the last thing in your message is a table
 of everything that currently waits on the user, not only what this update
 added. The user reads the latest message only, so an item that drops out of
-the table is an item they will forget.
+the table is an item they will forget. Each row is also an entry in the
+ledger (write 7), so the table and the ledger name the same open items.
 
 - One row per item: a merge, a numbered question, a command only they run, a
   hands-on check, an approval. Give the PR number or question number, a few
