@@ -87,6 +87,8 @@ hq spawn <name> [flags]         create a supervised agent
     --task "<text>" --permissive
     --model <model>             e.g. opus; default $HQ_WORKER_MODEL,
                                 else Claude Code's default model
+    --settings <file>           Claude Code settings layered on the worker;
+                                default $HQ_WORKER_SETTINGS
 hq send <name> "<message>"      queue a message; delivered when idle
 hq ls                           live sessions, status, mailbox depth
 hq mem                          memory of each worker and what it is for

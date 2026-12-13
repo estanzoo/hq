@@ -455,6 +455,10 @@ defmodule Hq.Spawner do
         model when model not in [nil, ""] -> ["--model", model]
         _ -> []
       end ++
+        case Map.get(args, "settings") do
+          settings when settings not in [nil, ""] -> ["--settings", settings]
+          _ -> []
+        end ++
         if(Map.get(args, "permissive"), do: ["--dangerously-skip-permissions"], else: [])
 
     params = if agent_args == [], do: params, else: Map.put(params, "args", agent_args)

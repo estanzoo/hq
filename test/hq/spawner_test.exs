@@ -481,6 +481,20 @@ defmodule Hq.SpawnerTest do
              ["--model", "opus", "--dangerously-skip-permissions"]
   end
 
+  test "passes --settings when a settings file is given", %{fake: fake} do
+    Hq.Spawner.spawn_agent(%{
+      "name" => "worker-a",
+      "from" => "boss",
+      "cwd" => "/tmp/x",
+      "model" => "opus",
+      "settings" => "/tmp/w.json",
+      "permissive" => true
+    })
+
+    assert call(fake, "agent.start")["params"]["args"] ==
+             ["--model", "opus", "--settings", "/tmp/w.json", "--dangerously-skip-permissions"]
+  end
+
   test "queues the preamble and the task as the first message" do
     Hq.Spawner.spawn_agent(%{
       "name" => "worker-a",
