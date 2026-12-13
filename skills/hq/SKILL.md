@@ -329,7 +329,10 @@ Add `--kind <kind>` to pick a non-default agent kind, or `--permissive` to
 skip that worker's permission prompts entirely — only when the user has asked
 for an unattended run. Workers run the model in `$HQ_WORKER_MODEL` if it is
 set, else the user's default model; add `--model <model>` only when the user
-asks for a specific model for a worker.
+asks for a specific model for a worker. Likewise `$HQ_WORKER_SETTINGS`, if
+set, is a Claude Code settings file layered on every worker (to turn off
+plugins and connectors workers do not need); add `--settings <file>` only when
+the user asks.
 
 **Ledger:** after each spawn, add the worker to the ledger (write 3). Check
 that its `--task` ends with the closing text above.

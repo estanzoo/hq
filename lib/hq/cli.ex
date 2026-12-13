@@ -98,6 +98,7 @@ defmodule Hq.CLI do
           base: :string,
           kind: :string,
           model: :string,
+          settings: :string,
           task: :string
         ]
       )
@@ -111,14 +112,14 @@ defmodule Hq.CLI do
         }
 
         args =
-          Enum.reduce([:cwd, :base, :kind, :model, :task], args, fn key, acc ->
+          Enum.reduce([:cwd, :base, :kind, :model, :settings, :task], args, fn key, acc ->
             case Keyword.get(flags, key) do
               nil -> acc
               value -> Map.put(acc, to_string(key), value)
             end
           end)
 
-        {"spawn", default_model(args)}
+        {"spawn", args |> default_model() |> default_settings()}
 
       [_ | _] ->
         # I3: `--worktre` (a typo of `--worktree`) used to be silently
@@ -175,6 +176,29 @@ defmodule Hq.CLI do
   defp default_model(args) do
     case {Map.get(args, "kind", "claude"), System.get_env("HQ_WORKER_MODEL")} do
       {"claude", model} when model not in [nil, ""] -> Map.put(args, "model", model)
+      _ -> args
+    end
+  end
+
+  # HQ_WORKER_SETTINGS names a Claude Code settings file (passed as
+  # `--settings`) layered on top of the user's own settings for workers
+  # spawned without --settings. Its purpose is a lean worker: a fresh worker
+  # otherwise starts with everything the orchestrator has -- every plugin's
+  # skills and SessionStart hooks, every claude.ai connector's tool names --
+  # and pays for it in tokens on every request. The file can turn plugins off
+  # (`enabledPlugins`) and connectors off (`env.ENABLE_CLAUDEAI_MCP_SERVERS`)
+  # while the user-level hooks hq depends on (sidebar activity, Herdr agent
+  # state) keep running, which `--bare` or `--setting-sources` would not.
+  # Read from the CLI's shell like HQ_WORKER_MODEL; claude workers only.
+  # Expanded here, against the caller's directory: the worker starts in
+  # another directory (often a new worktree), where a relative path or `~`
+  # would not resolve to the same file.
+  defp default_settings(%{"settings" => path} = args),
+    do: Map.put(args, "settings", Path.expand(path))
+
+  defp default_settings(args) do
+    case {Map.get(args, "kind", "claude"), System.get_env("HQ_WORKER_SETTINGS")} do
+      {"claude", path} when path not in [nil, ""] -> Map.put(args, "settings", Path.expand(path))
       _ -> args
     end
   end
@@ -872,6 +896,8 @@ defmodule Hq.CLI do
           --task "<text>" --permissive
           --model <model>             e.g. opus; default $HQ_WORKER_MODEL,
                                       else Claude Code's default model
+          --settings <file>           Claude Code settings layered on the worker;
+                                      default $HQ_WORKER_SETTINGS
       hq send <name> "<message>"      queue a message; delivered when idle
       hq ls                           live sessions, status, mailbox depth, parent
       hq mem                          memory of each worker and what it is for,

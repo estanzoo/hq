@@ -238,6 +238,60 @@ defmodule Hq.CLITest do
     end
   end
 
+  describe "spawn --settings and HQ_WORKER_SETTINGS" do
+    setup do
+      previous = System.get_env("HQ_WORKER_SETTINGS")
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("HQ_WORKER_SETTINGS", previous),
+          else: System.delete_env("HQ_WORKER_SETTINGS")
+      end)
+
+      System.delete_env("HQ_WORKER_SETTINGS")
+      :ok
+    end
+
+    test "--settings is passed through" do
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a", "--settings", "/tmp/w.json"])
+      assert args["settings"] == "/tmp/w.json"
+    end
+
+    test "no --settings and no HQ_WORKER_SETTINGS leaves settings unset" do
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a"])
+      refute Map.has_key?(args, "settings")
+    end
+
+    test "HQ_WORKER_SETTINGS is the default when --settings is not given" do
+      System.put_env("HQ_WORKER_SETTINGS", "/tmp/w.json")
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a"])
+      assert args["settings"] == "/tmp/w.json"
+    end
+
+    test "--settings wins over HQ_WORKER_SETTINGS" do
+      System.put_env("HQ_WORKER_SETTINGS", "/tmp/w.json")
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a", "--settings", "/tmp/other.json"])
+      assert args["settings"] == "/tmp/other.json"
+    end
+
+    test "an empty HQ_WORKER_SETTINGS is ignored" do
+      System.put_env("HQ_WORKER_SETTINGS", "")
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a"])
+      refute Map.has_key?(args, "settings")
+    end
+
+    test "a relative --settings path is expanded against the caller's directory" do
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a", "--settings", "w.json"])
+      assert args["settings"] == Path.expand("w.json")
+    end
+
+    test "HQ_WORKER_SETTINGS is not applied to a non-claude --kind" do
+      System.put_env("HQ_WORKER_SETTINGS", "/tmp/w.json")
+      {_verb, args} = Hq.CLI.parse(["spawn", "worker-a", "--kind", "codex"])
+      refute Map.has_key?(args, "settings")
+    end
+  end
+
   # -- I2: a known verb called with the wrong arity gets a usage-shaped
   # error naming the verb, not the daemon's opaque `unknown_verb` (which
   # names the verb too, but gives no hint that arity — not spelling — was
