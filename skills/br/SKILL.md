@@ -59,17 +59,25 @@ br --db "$B" lint <id> <id> ...             # missing template sections
 
 ## 3. What every bead holds
 
+Write every epic and every bead from `bead-template.md` in this skill's folder. Read it before
+your first `br create`: it shows a complete epic and a complete child bead, with every heading.
+
+This skill and its template are the only style guide. Other epics in the database are not a model,
+also ones that went well: many were written before these rules, often for one session that made
+its commits in order ("Commit 3: ..."). From another epic, take only the project's labels.
+
 | Field | Content |
 |---|---|
-| Title | The result, not the activity. "Phone: the Learning list and player", not "Work on phone". |
+| Title | The result, not the activity or a step. "Phone: the Learning list and player", not "Work on phone" or "Commit 3: phone list". The order of the work is in the dependencies (section 5), never in a title. |
 | Description | What to build and why, in the user's terms. The decisions that are settled. What is out of scope, and which bead owns it. |
 | Acceptance criteria (`--acceptance-criteria`) | Statements a reviewer can check: a behaviour, a test that exists, a command and its result. "Works well" is not one. `br lint` reads the DESCRIPTION, not this field: the description must also hold a `## Acceptance Criteria` heading (an epic: `## Success Criteria`; a bug: `## Steps to Reproduce`), so write the criteria under that heading in the description and in the field. |
 | Prerequisites (`--prerequisites`) | What must be true before the work starts: a decision from the user, an approval, another bead's output. |
 | Agent context (`--agent-context`) | Where to start reading: files, reports of earlier beads, the commands for the gates. The field is JSON: pass `@file.json` (or `@file.yaml`), for example `{"where_to_start": "..."}`. Plain text is refused. |
 | Dependencies | Every bead whose output this one reads, and every bead that changes the same files (see 5). In the description, say which kind each one is: reads its output, same files, or must land first. |
 
-An epic also holds the settled decisions, the hard rules, what is out of scope, and
-"Success Criteria": how the user will know the whole feature is done.
+An epic also holds how its work lands (`## Delivery`, section 5), the settled decisions, the hard
+rules, what is out of scope, and "Success Criteria": how the user will know the whole feature is
+done.
 
 ## 4. Lists come from the code, never from memory
 
@@ -102,7 +110,21 @@ Look for the second route. "Hide it from the list" fails when totals come from a
 "Check it on close" fails when a batch job closes too. For each rule ask: what else reads or
 writes this?
 
-## 5. Size and order
+## 5. Delivery, size and order
+
+How the work lands is decided once for the epic, and written in its `## Delivery` section. For an
+epic that hq workers run, it is:
+
+- One feature branch and one PR for the whole epic.
+- Each child bead is one worker on its own branch and worktree. The orchestrator merges the
+  branches into the feature branch.
+- Beads run at the same time unless a dependency orders them. Add a dependency only when a bead
+  reads another bead's output, or when two beads change the same files (below). A chain that
+  only puts commits in a sequence keeps one worker busy and the others waiting.
+
+A different plan (one session that builds the beads in order, or one PR per bead) is the user's
+decision. Use it only when the user or the project's memory says so, and write it in
+`## Delivery`.
 
 - One bead is one worker and one reviewable result: about one to three hours of work, one report,
   one approval at most. A bead with "and" between two results is two beads.
@@ -129,6 +151,9 @@ writes this?
 ## 6. Before any worker starts
 
 - [ ] `br lint` reports nothing for the epic and its open children.
+- [ ] Every bead has the headings of `bead-template.md`, and every title states a result.
+- [ ] The epic's `## Delivery` says how the work lands, and every dependency has a reason from
+      section 5.
 - [ ] Every "every / all / never / only" has its list from a code search (rule 4).
 - [ ] Every code fact has a path that exists at the base commit.
 - [ ] Every open decision is settled, or named as a prerequisite with its owner.
