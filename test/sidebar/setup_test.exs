@@ -27,14 +27,29 @@ defmodule Hq.Sidebar.SetupTest do
     File.chmod!(Path.join(bin, "herdr"), 0o755)
     on_exit(fn -> File.rm_rf!(root) end)
 
+    home = Path.join(root, "home")
+    File.mkdir_p!(home)
+
     %{
       root: root,
+      home: home,
       claude: Path.join(root, "claude"),
       settings: Path.join([root, "claude", "settings.json"]),
+      agy_config: Path.join(root, "agy-config"),
+      agy_settings: Path.join([root, "agy-config", "settings.json"]),
+      agy_hooks_dir: Path.join(root, "agy-hooks"),
+      agy_hooks: Path.join([root, "agy-hooks", "hooks.json"]),
+      gemini_home: Path.join(root, "gemini"),
+      gemini_settings: Path.join([root, "gemini", "settings.json"]),
       herdr: Path.join([root, "herdr", "config.toml"]),
       env: %{
+        "HOME" => home,
         "PATH" => bin <> ":" <> System.get_env("PATH"),
         "CLAUDE_CONFIG_DIR" => Path.join(root, "claude"),
+        "ANTIGRAVITY_APP_DATA_DIR" => "",
+        "AGY_CONFIG_DIR" => Path.join(root, "agy-config"),
+        "AGY_HOOKS_DIR" => Path.join(root, "agy-hooks"),
+        "GEMINI_CLI_HOME" => Path.join(root, "gemini"),
         "HERDR_CONFIG_PATH" => Path.join([root, "herdr", "config.toml"])
       }
     }
@@ -232,5 +247,116 @@ defmodule Hq.Sidebar.SetupTest do
     assert out =~ "was put back"
     assert backups(ctx.herdr) == []
     refute "server reload-config" in calls(ctx.root)
+  end
+
+  test "sets up Antigravity CLI (agy) statusLine and hooks.json while keeping other hooks", ctx do
+    File.mkdir_p!(ctx.agy_hooks_dir)
+
+    File.write!(
+      ctx.agy_hooks,
+      JSON.encode!(%{
+        "herdr-agent-state" => %{
+          "Stop" => [%{"type" => "command", "command" => "~/.gemini/config/hooks/herdr.sh"}]
+        }
+      })
+    )
+
+    assert {_, 0} = setup_sh(ctx.env)
+
+    agy_s = ctx.agy_settings |> File.read!() |> JSON.decode!()
+
+    assert agy_s["statusLine"] == %{
+             "type" => "command",
+             "command" => @statusline,
+             "enabled" => true,
+             "stack_with_default" => true
+           }
+
+    agy_h = ctx.agy_hooks |> File.read!() |> JSON.decode!()
+    assert Map.has_key?(agy_h, "herdr-agent-state")
+    assert [%{"command" => @activity}] = agy_h["hq-activity"]["PreInvocation"]
+    assert [%{"command" => @activity}] = agy_h["hq-activity"]["Stop"]
+
+    assert [%{"matcher" => "run_command", "hooks" => [%{"command" => @activity}]}] =
+             agy_h["hq-activity"]["PreToolUse"]
+
+    assert [%{"matcher" => "run_command", "hooks" => [%{"command" => @activity}]}] =
+             agy_h["hq-activity"]["PostToolUse"]
+
+    assert [_] = backups(ctx.agy_hooks)
+
+    # Second run is idempotent.
+    first = {File.read!(ctx.agy_settings), File.read!(ctx.agy_hooks)}
+    assert {out, 0} = setup_sh(ctx.env)
+    assert {File.read!(ctx.agy_settings), File.read!(ctx.agy_hooks)} == first
+    assert out =~ "Antigravity CLI settings already set up"
+    assert out =~ "Antigravity CLI hooks already set up"
+  end
+
+  test "keeps a user's own agy statusLine with a note, and replaces an older hq checkout", ctx do
+    File.mkdir_p!(ctx.agy_config)
+
+    File.write!(
+      ctx.agy_settings,
+      JSON.encode!(%{"statusLine" => %{"type" => "command", "command" => "~/my-agy-line.sh"}})
+    )
+
+    assert {out, 0} = setup_sh(ctx.env)
+    agy_s = ctx.agy_settings |> File.read!() |> JSON.decode!()
+    assert agy_s["statusLine"]["command"] == "~/my-agy-line.sh"
+    assert out =~ "keeps your own statusLine"
+
+    File.write!(
+      ctx.agy_settings,
+      JSON.encode!(%{
+        "statusLine" => %{"type" => "command", "command" => "/old/hq/sidebar/statusline.sh"}
+      })
+    )
+
+    assert {_, 0} = setup_sh(ctx.env)
+    agy_s = ctx.agy_settings |> File.read!() |> JSON.decode!()
+    assert agy_s["statusLine"]["command"] == @statusline
+  end
+
+  test "sets up Gemini CLI hooks in settings.json with millisecond timeout and preserves existing hooks",
+       ctx do
+    File.mkdir_p!(ctx.gemini_home)
+    mine = %{"name" => "custom", "type" => "command", "command" => "echo custom"}
+
+    File.write!(
+      ctx.gemini_settings,
+      JSON.encode!(%{
+        "theme" => "Default",
+        "hooks" => %{
+          "BeforeTool" => [
+            %{"matcher" => "run_shell_command", "hooks" => [mine]},
+            %{
+              "matcher" => "run_shell_command",
+              "hooks" => [%{"type" => "command", "command" => "/old/hq/sidebar/activity.sh"}]
+            }
+          ]
+        }
+      })
+    )
+
+    assert {_, 0} = setup_sh(ctx.env)
+    gs = ctx.gemini_settings |> File.read!() |> JSON.decode!()
+    assert gs["theme"] == "Default"
+    assert commands(gs, "BeforeTool") == ["echo custom", @activity]
+
+    for e <- ~w(BeforeAgent BeforeTool AfterTool AfterModel AfterAgent SessionEnd) do
+      assert @activity in commands(gs, e), e
+    end
+
+    assert [%{"hooks" => [%{"timeout" => 5000, "name" => "hq-activity"}]}] =
+             gs["hooks"]["BeforeAgent"]
+
+    assert [_] = backups(ctx.gemini_settings)
+
+    # Idempotent on second run.
+    first = File.read!(ctx.gemini_settings)
+    assert {out, 0} = setup_sh(ctx.env)
+    assert File.read!(ctx.gemini_settings) == first
+    assert out =~ "Gemini CLI settings already set up"
   end
 end

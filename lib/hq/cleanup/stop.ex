@@ -203,7 +203,7 @@ defmodule Hq.Cleanup.Stop do
 
     Enum.find_value(procs, fn p ->
       if Hq.Mem.kind(p) == "agent" and not MapSet.member?(own, p.pid) and in_root?.(p.pid),
-        do: "a Claude session works there (pid #{p.pid})"
+        do: "an agent session works there (pid #{p.pid})"
     end)
   end
 
@@ -292,10 +292,10 @@ defmodule Hq.Cleanup.Stop do
               pid <= 1 or MapSet.member?(protected, pid) ->
                 if pid == facts.daemon_pid,
                   do: "the hq daemon itself",
-                  else: "a parent process of the hq daemon or of a Claude session"
+                  else: "a parent process of the hq daemon or of an agent session"
 
               kind[pid] == "agent" ->
-                "a Claude session; closing its pane ends it"
+                "an agent session; closing its pane ends it"
 
               true ->
                 nil

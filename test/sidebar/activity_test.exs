@@ -327,4 +327,108 @@ defmodule Hq.Sidebar.ActivityTest do
     for id <- ~w(t1 t2 t3), do: bash_tool(env, "PostToolUse", id)
     stop(env)
   end
+
+  # ---- Antigravity CLI (agy) hooks ------------------------------------------
+
+  defp agy_hook(env, event, extra) do
+    json = JSON.encode!(Map.merge(%{"hookEventName" => event, "conversationId" => "c1"}, extra))
+
+    System.cmd("bash", ["-c", ~s(printf '%s' "$HOOK_JSON" | "$HOOK_SCRIPT")],
+      env: Map.merge(env, %{"HOOK_JSON" => json, "HOOK_SCRIPT" => @script}),
+      stderr_to_stdout: true
+    )
+  end
+
+  test "agy hooks report coding time, long run_command wait, and clear on Stop, printing {}",
+       %{root: root, env: env, state: state} do
+    assert {"{}\n", 0} = agy_hook(env, "PreInvocation", %{"invocationNum" => 0})
+    eventually(fn -> tokens(root) == ["📝 <1m"] end)
+
+    # Repeated PreInvocation in the same turn keeps the turn running and prints {}.
+    assert {"{}\n", 0} = agy_hook(env, "PreInvocation", %{"invocationNum" => 1})
+
+    # Non-shell tool does not trigger script wait.
+    assert {"{}\n", 0} =
+             agy_hook(env, "PreToolUse", %{"toolCall" => %{"id" => "r1", "name" => "read_file"}})
+
+    assert files(state, "script-*") == []
+
+    # Long run_command shows ⏳, then returns to 📝 on PostToolUse.
+    assert {"{}\n", 0} =
+             agy_hook(env, "PreToolUse", %{
+               "toolCall" => %{"id" => "cmd1", "name" => "run_command"}
+             })
+
+    eventually(fn -> "⏳ <1m" in tokens(root) end)
+
+    assert {"{}\n", 0} =
+             agy_hook(env, "PostToolUse", %{
+               "toolCall" => %{"id" => "cmd1", "name" => "run_command"}
+             })
+
+    eventually(fn -> List.last(tokens(root)) == "📝 <1m" end)
+
+    assert {"{}\n", 0} = agy_hook(env, "Stop", %{"terminationReason" => "NO_TOOL_CALL"})
+    eventually(fn -> List.last(tokens(root)) == :cleared end)
+    eventually(fn -> not File.exists?(Path.join(state, "loop")) end)
+  end
+
+  test "agy hook outside a Herdr pane still prints valid JSON {} and creates no state",
+       %{root: root, env: env} do
+    assert {"{}\n", 0} =
+             agy_hook(Map.put(env, "HERDR_PANE_ID", ""), "PreInvocation", %{"invocationNum" => 0})
+
+    refute File.exists?(Path.join(root, "state"))
+    assert calls(root) == []
+  end
+
+  # ---- Gemini CLI hooks -----------------------------------------------------
+
+  test "Gemini CLI hooks track activity and report context usage via AfterModel",
+       %{root: root, env: env, state: state} do
+    assert {"{}\n", 0} = hook(env, "BeforeAgent", %{"prompt" => "fix it"})
+    eventually(fn -> tokens(root) == ["📝 <1m"] end)
+
+    assert {"{}\n", 0} =
+             hook(env, "BeforeTool", %{"tool_name" => "run_shell_command", "tool_input" => %{}})
+
+    eventually(fn -> "⏳ <1m" in tokens(root) end)
+
+    assert {"{}\n", 0} =
+             hook(env, "AfterTool", %{"tool_name" => "run_shell_command", "tool_input" => %{}})
+
+    eventually(fn -> List.last(tokens(root)) == "📝 <1m" end)
+
+    # 314,573 / 1,048,576 ≈ 30% -> ▰▰▱▱▱ 30%
+    assert {"{}\n", 0} =
+             hook(env, "AfterModel", %{
+               "llm_request" => %{"model" => "gemini-2.5-pro"},
+               "llm_response" => %{"usageMetadata" => %{"promptTokenCount" => 314_573}}
+             })
+
+    eventually(fn ->
+      Enum.any?(
+        calls(root),
+        &(&1 == "pane report-metadata w1:p1 --source hq-ctx --token ctx=▰▰▱▱▱ 30%")
+      )
+    end)
+
+    # Gemma 4 uses 256k context limit: 128,000 / 256,000 = 50% -> ▰▰▰▱▱ 50%
+    assert {"{}\n", 0} =
+             hook(env, "AfterModel", %{
+               "llm_request" => %{"model" => "gemma-4-31b-it"},
+               "llm_response" => %{"usageMetadata" => %{"promptTokenCount" => 128_000}}
+             })
+
+    eventually(fn ->
+      Enum.any?(
+        calls(root),
+        &(&1 == "pane report-metadata w1:p1 --source hq-ctx --token ctx=▰▰▰▱▱ 50%")
+      )
+    end)
+
+    assert {"{}\n", 0} = hook(env, "AfterAgent")
+    eventually(fn -> not File.exists?(Path.join(state, "loop")) end)
+    assert Enum.any?(calls(root), &(&1 =~ "--clear-token activity"))
+  end
 end

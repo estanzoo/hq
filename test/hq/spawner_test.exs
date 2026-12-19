@@ -495,6 +495,61 @@ defmodule Hq.SpawnerTest do
              ["--model", "opus", "--settings", "/tmp/w.json", "--dangerously-skip-permissions"]
   end
 
+  test "a gemini worker gets --yolo, not Claude Code's flag, when permissive", %{fake: fake} do
+    Hq.Spawner.spawn_agent(%{
+      "name" => "worker-a",
+      "from" => "boss",
+      "cwd" => "/tmp/x",
+      "kind" => "gemini",
+      "model" => "some-model",
+      "permissive" => true
+    })
+
+    params = call(fake, "agent.start")["params"]
+    assert params["kind"] == "gemini"
+    assert params["args"] == ["--model", "some-model", "--yolo"]
+  end
+
+  test "an agy worker gets its own model and permission flags", %{fake: fake} do
+    Hq.Spawner.spawn_agent(%{
+      "name" => "worker-a",
+      "from" => "boss",
+      "cwd" => "/tmp/x",
+      "kind" => "agy",
+      "model" => "gemini-4-neon-high",
+      "permissive" => true
+    })
+
+    params = call(fake, "agent.start")["params"]
+    assert params["kind"] == "agy"
+    assert params["args"] == ["--model", "gemini-4-neon-high", "--dangerously-skip-permissions"]
+  end
+
+  test "refuses an option the worker's kind has no flag for, before any pane exists",
+       %{fake: fake} do
+    assert {:error, %{"code" => "unsupported_option", "message" => message}} =
+             Hq.Spawner.spawn_agent(%{
+               "name" => "worker-a",
+               "from" => "boss",
+               "cwd" => "/tmp/x",
+               "kind" => "gemini",
+               "settings" => "/tmp/w.json"
+             })
+
+    assert message == "--settings is not supported with --kind gemini"
+
+    assert {:error, %{"code" => "unsupported_option"}} =
+             Hq.Spawner.spawn_agent(%{
+               "name" => "worker-a",
+               "from" => "boss",
+               "cwd" => "/tmp/x",
+               "kind" => "codex",
+               "permissive" => true
+             })
+
+    assert methods(fake) == []
+  end
+
   test "queues the preamble and the task as the first message" do
     Hq.Spawner.spawn_agent(%{
       "name" => "worker-a",

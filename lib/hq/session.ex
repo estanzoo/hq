@@ -1,6 +1,6 @@
 defmodule Hq.Session do
   @moduledoc """
-  Supervises one Claude Code agent: its status, its mailbox, and delivery.
+  Supervises one coding agent session: its status, its mailbox, and delivery.
 
   Delivery types into an *idle* agent's I/O, which means an arriving message is
   also the agent's wakeup. That is the whole loop — nothing polls. Only

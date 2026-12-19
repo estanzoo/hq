@@ -256,7 +256,7 @@ defmodule Hq.MemTest do
     test "processes in a main checkout are not workers' by folder", %{result: r} do
       refute r["owners"] |> Enum.flat_map(& &1["items"]) |> Enum.any?(&(&1["pid"] in [900, 901]))
       assert other(r, "Visual Studio Code")["bytes"] == 600 * @mib
-      assert other(r, "Claude (not in hq)")["bytes"] == 400 * @mib
+      assert other(r, "agents (not in hq)")["bytes"] == 400 * @mib
     end
 
     test "an unowned build daemon shows as build under not workers", %{result: r} do
@@ -332,6 +332,19 @@ defmodule Hq.MemTest do
       assert k.("node", "node /x/node_modules/.bin/vitest run") == "tests"
       assert k.("cargo", "cargo build --release") == "build"
       assert k.("/Users/me/.local/share/claude/versions/2.1.333", "claude") == "agent"
+      assert k.("/Users/me/.local/bin/agy", "agy --model gemini-4-neon-high") == "agent"
+
+      assert k.(
+               "/Users/me/.nvm/versions/node/v24.7.0/bin/node",
+               "node /Users/me/.nvm/versions/node/v24.7.0/bin/gemini --yolo"
+             ) == "agent"
+
+      assert k.(
+               "node",
+               "node /opt/lib/node_modules/@google/gemini-cli/bundle/gemini.js"
+             ) == "agent"
+
+      assert k.("gemini", "gemini") == "agent"
 
       assert k.("/Library/Developer/CoreSimulator/Volumes/iOS/launchd_sim", "launchd_sim") ==
                "simulator"

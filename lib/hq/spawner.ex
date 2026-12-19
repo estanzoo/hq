@@ -67,12 +67,51 @@ defmodule Hq.Spawner do
            "message" => "a session cannot be spawned_by itself: #{inspect(name)}"
          }}
 
+      (option = unsupported_option(args)) != nil ->
+        {:error,
+         %{
+           "code" => "unsupported_option",
+           "message" =>
+             "--#{option} is not supported with --kind #{Map.get(args, "kind", "claude")}"
+         }}
+
       true ->
         do_spawn(name, args)
     end
   end
 
   def spawn_agent(_), do: {:error, %{"code" => "bad_request", "message" => "name is required"}}
+
+  # The command-line flag each agent program takes for hq's per-worker
+  # options. The flags differ between programs (`--permissive` is
+  # `--dangerously-skip-permissions` for Claude Code and `--yolo` for the
+  # Gemini CLI), and a flag the program does not know stops it at start. So
+  # an option with no entry for the worker's kind is refused in
+  # `spawn_agent/1`, before a pane or a worktree exists, and is never passed
+  # through under another program's name.
+  @agent_flags %{
+    "claude" => %{
+      "model" => "--model",
+      "settings" => "--settings",
+      "permissive" => "--dangerously-skip-permissions"
+    },
+    "gemini" => %{"model" => "--model", "permissive" => "--yolo"},
+    "agy" => %{
+      "model" => "--model",
+      "settings" => "--settings",
+      "permissive" => "--dangerously-skip-permissions"
+    }
+  }
+  @agent_options ["model", "settings", "permissive"]
+
+  defp agent_flags(args), do: Map.get(@agent_flags, Map.get(args, "kind", "claude"), %{})
+
+  defp option_set?(args, option), do: Map.get(args, option) not in [nil, "", false]
+
+  defp unsupported_option(args) do
+    flags = agent_flags(args)
+    Enum.find(@agent_options, &(option_set?(args, &1) and not Map.has_key?(flags, &1)))
+  end
 
   # `parent` is `args["from"]` as resolved by `Hq.Control.Handler.resolve_from/1`
   # before this ever runs — a real session name, or the literal fallback
@@ -83,7 +122,7 @@ defmodule Hq.Spawner do
   @spec preamble(String.t(), String.t()) :: String.t()
   def preamble(name, parent) do
     """
-    [hq] You are `#{name}`, one of several Claude Code sessions coordinated by hq.
+    [hq] You are `#{name}`, one of several agent sessions coordinated by hq.
 
     #{parent_line(parent)}
 
@@ -450,16 +489,16 @@ defmodule Hq.Spawner do
       "pane_id" => pane_id
     }
 
+    flags = agent_flags(args)
+
     agent_args =
-      case Map.get(args, "model") do
-        model when model not in [nil, ""] -> ["--model", model]
-        _ -> []
-      end ++
-        case Map.get(args, "settings") do
-          settings when settings not in [nil, ""] -> ["--settings", settings]
-          _ -> []
-        end ++
-        if(Map.get(args, "permissive"), do: ["--dangerously-skip-permissions"], else: [])
+      Enum.flat_map(@agent_options, fn option ->
+        case {option_set?(args, option), option} do
+          {false, _} -> []
+          {true, "permissive"} -> [flags[option]]
+          {true, _} -> [flags[option], Map.get(args, option)]
+        end
+      end)
 
     params = if agent_args == [], do: params, else: Map.put(params, "args", agent_args)
 

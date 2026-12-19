@@ -1,8 +1,9 @@
 # hq
 
-A message bus for Claude Code sessions running in [Herdr](https://herdr.dev)
-panes. Sessions address each other by name; messages are queued and typed into
-the target's visible I/O when it next goes idle.
+A message bus for coding agent sessions (Claude Code, Antigravity CLI `agy`,
+and Gemini CLI `gemini`) running in [Herdr](https://herdr.dev) panes. Sessions
+address each other by name; messages are queued and typed into the target's
+visible I/O when it next goes idle.
 
 ## Install
 
@@ -13,39 +14,42 @@ the target's visible I/O when it next goes idle.
 Requires a running Herdr server and Elixir 1.18+. The installer installs Elixir
 and Herdr with Homebrew if they are missing (Herdr falls back to its own
 installer where Homebrew is not available), builds the escript, symlinks `hq`
-onto `$HOME/.local/bin`, `skills/hq` onto `~/.claude/skills/hq` and `skills/br`
-onto `~/.claude/skills/br`, and prints
-the permission allowlist entry to add to `~/.claude/settings.json` so peer
-messaging never stalls on an approval dialog. It also sets up the sidebar
-(below); `./install.sh --no-sidebar` skips that.
+onto `$HOME/.local/bin`, symlinks `skills/hq` and `skills/br` onto both
+`~/.claude/skills/` and `~/.agents/skills/` (for `agy` and `gemini`), and prints
+the permission allowlist entries to add so peer messaging never stalls on an
+approval dialog. It also sets up the sidebar (below); `./install.sh
+--no-sidebar` skips that.
 
 ## Sidebar
 
-Herdr's agent sidebar can show, for each Claude Code session, how full its
-context is and what it is doing, and during a memory alert how much memory
-it holds:
+Herdr's agent sidebar can show, for each Claude Code, Antigravity CLI (`agy`),
+and Gemini CLI (`gemini`) session, how full its context is and what it is
+doing, and during a memory alert how much memory it holds:
 
 ```
 ● worker-a
-  ▰▰▰▰▱ 70% · ⏳ 4m · worker-a     script wait: a Bash command has run for 4 minutes
+  ▰▰▰▰▱ 70% · ⏳ 4m · worker-a     script wait: a shell command has run for 4 minutes
 ● worker-b
   ▰▱▱▱▱ 12% · 📝 9m · worker-b     coding time: the current turn has run for 9 minutes
 ● worker-c
   ▰▱▱▱▱ 29% · 🧠 4.4 GB · worker-c memory alert (see "Memory alert")
 ```
 
-- `sidebar/statusline.sh` is a Claude Code status line. It reports the
-  context bar to Herdr as the `ctx` token.
-- `sidebar/activity.sh` runs from Claude Code hooks and reports the
-  `activity` token:
-  - ⏳ while a Bash command runs, once it has run for 15 seconds, so quick
-    commands do not flash. It also shows while the session is idle and waits
-    for a background shell (`run_in_background`), with that shell's run time.
+- `sidebar/statusline.sh` is a status line for Claude Code and Antigravity CLI
+  (`agy`). It reports the context bar to Herdr as the `ctx` token.
+- `sidebar/activity.sh` runs from agent hooks (Claude Code `settings.json`,
+  Antigravity CLI `~/.gemini/config/hooks.json`, and Gemini CLI
+  `~/.gemini/settings.json`) and reports the `activity` token (plus `ctx` for
+  Gemini CLI via its `AfterModel` hook):
+  - ⏳ while a shell command (`Bash`, `run_command`, or `run_shell_command`)
+    runs, once it has run for 15 seconds, so quick commands do not flash. For
+    Claude Code it also shows while the session is idle and waits for a
+    background shell (`run_in_background`), with that shell's run time.
   - 📝 while a turn runs and no long command does.
 
 The hooks only write, rename or delete small files in `~/.hq/activity` and
 return at once (about 40 ms on a heavily loaded machine); they never call
-Herdr. The files are kept per session, so a `claude` started inside a pane
+Herdr. The files are kept per session, so a nested agent started inside a pane
 cannot end the records of the session around it. One loop for each pane sets
 the token when its text changes and ends when nothing is left. If a Stop hook
 is missed, the loop ends the turn when Herdr reports the pane idle twice in a
@@ -55,10 +59,19 @@ Outside a Herdr pane the scripts do nothing. Both need `jq`.
 `./install.sh` sets the sidebar up with `sidebar/setup.sh`, which is safe to
 run again:
 
-- In `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), it sets the
-  `statusLine` and adds the hooks. Other settings and hooks are kept, and a
-  hook from another checkout of hq is replaced. A `statusLine` of your own is
-  kept, with a note; the context bar then does not show.
+- In `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), when Claude Code is
+  present, it sets the `statusLine` and adds the hooks.
+- For Antigravity CLI (`agy`), when present, it sets `statusLine` in
+  `~/.gemini/antigravity-cli/settings.json` (or `$AGY_CONFIG_DIR` /
+  `$ANTIGRAVITY_APP_DATA_DIR`, keeping the default status line stacked) and
+  adds the `hq-activity` entry to `~/.gemini/config/hooks.json` (or
+  `$AGY_HOOKS_DIR`).
+- For Gemini CLI (`gemini`), when present, it adds the hooks (`BeforeAgent`,
+  `BeforeTool`, `AfterTool`, `AfterModel`, `AfterAgent`, `SessionEnd`) to
+  `~/.gemini/settings.json` (or `$GEMINI_CLI_HOME`).
+- Across all configs, other settings and hooks are kept, a hook from another
+  checkout of hq is replaced, and a `statusLine` of your own is kept with a
+  note (the context bar then does not show).
 - In Herdr's config file, it adds the `[ui.sidebar.agents]` rows if the file
   has none, and reloads Herdr. The row an earlier hq added gets the memory
   token (`$mem`). Rows of your own are kept, with a note that shows the row
@@ -83,12 +96,13 @@ The daemon autostarts on first use of any verb — nothing to run by hand.
 ```
 hq register <name>              name this pane and start supervising it
 hq spawn <name> [flags]         create a supervised agent
-    --worktree --base <ref> --cwd <path> --kind <kind>
+    --worktree --base <ref> --cwd <path> --kind <claude|agy|gemini|...>
     --task "<text>" --permissive
-    --model <model>             e.g. opus; default $HQ_WORKER_MODEL,
-                                else Claude Code's default model
-    --settings <file>           Claude Code settings layered on the worker;
-                                default $HQ_WORKER_SETTINGS
+    --model <model>             e.g. opus, gemini-4-neon-high; default
+                                $HQ_WORKER_MODEL (claude only), else the
+                                agent's default model
+    --settings <file>           settings file layered on the worker (claude,
+                                agy); default $HQ_WORKER_SETTINGS (claude only)
 hq send <name> "<message>"      queue a message; delivered when idle
 hq ls                           live sessions, status, mailbox depth
 hq mem                          memory of each worker and what it is for
@@ -147,12 +161,12 @@ its worktree is removed, or kept only because it is dirty, locked, detached
 or pushed. A process belongs to it when its folder is in the worktree, or
 when it is a build or test process with the most of its open files there,
 as in `hq mem`. Every rule is general, and every fact that hq cannot read
-keeps the item. Nothing of a worktree is stopped while a Claude session that is
+keeps the item. Nothing of a worktree is stopped while an agent session that is
 not under the worker's pane works in it: someone still uses it. An item is
 not stopped when:
 
-- it is the hq daemon, or a parent of the daemon or of a Claude session
-  (Herdr, a terminal app), or a Claude session itself;
+- it is the hq daemon, or a parent of the daemon or of an agent session
+  (Herdr, a terminal app), or an agent session itself;
 - it was started by a process that keeps running (an editor, a terminal);
 - a process that keeps running has a connection to one of its ports. A
   connection through Docker counts, because it can be another container;
@@ -179,7 +193,7 @@ with no record) is shown as "not sure" and never stopped. `--strays` stops
 processes and containers only; it closes no pane and removes no worktree.
 
 With `--yes`, cleanup closes the panes first and waits up to 15 s for
-their Claude sessions to end. Then it reads the processes and containers a
+their agent sessions to end. Then it reads the processes and containers a
 second time and stops an item only when both readings list it, or when it
 ran under a closed pane and still runs without it. A process gets TERM;
 one that still runs after 10 s gets KILL. Before each signal, hq checks
@@ -218,7 +232,7 @@ to more than the Mac's RAM.
 Each process and running container gets one owner, by the first rule that
 fits:
 
-1. It runs under the agent's pane: the shell, Claude and what they start.
+1. It runs under the agent's pane: the shell, the agent and what they start.
 2. Its folder is in a linked worktree, or, for a container, its Compose
    project folder is in any checkout. A checkout belongs to the one live
    agent working in it (several make it *shared*), else to the worker

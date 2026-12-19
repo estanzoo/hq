@@ -1004,17 +1004,17 @@ defmodule Hq.Cleanup do
     pane_pids = closed_panes |> Enum.flat_map(& &1["pids"]) |> MapSet.new()
     allowed = MapSet.new(first["stop"], &stop_key/1)
 
-    # A worker's Claude takes a moment to exit after its pane closes; seen
+    # A worker's agent takes a moment to exit after its pane closes; seen
     # still running, it would count as someone working in the worktree.
-    claude = Enum.flat_map(closed_panes, & &1["agent_pids"])
+    agents = Enum.flat_map(closed_panes, & &1["agent_pids"])
     wait_ms = Application.get_env(:hq, :cleanup_pane_exit_ms, @pane_exit_ms)
-    still = Hq.Cleanup.Stopper.wait_for_exit(claude, wait_ms)
+    still = Hq.Cleanup.Stopper.wait_for_exit(agents, wait_ms)
 
     wait_notes =
       if still == [],
         do: [],
         else: [
-          "Claude still ran under a closed pane after #{div(wait_ms, 1000)} s " <>
+          "an agent still ran under a closed pane after #{div(wait_ms, 1000)} s " <>
             "(pid #{Enum.join(still, ", ")}), so nothing of its worktree was stopped."
         ]
 
