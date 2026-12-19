@@ -49,9 +49,11 @@ defmodule Hq.Mem do
     end
   end
 
+  @agent_bins ~w(claude agy gemini)
+
   @doc """
-  The live agents, with the shell and Claude process of each one's pane and
-  the folder Claude runs in. The session record has no folder for an agent
+  The live agents, with the shell and agent process of each one's pane and
+  the folder the agent runs in. The session record has no folder for an agent
   that was registered rather than spawned, so the folder comes from Herdr.
   """
   @spec live_agents() :: [map()]
@@ -59,14 +61,14 @@ defmodule Hq.Mem do
     for s <- Hq.SessionSup.list(), is_binary(s["name"]) do
       info = pane_info(s["pane_id"])
       fg = info["foreground_processes"] || []
-      claude = Enum.find(fg, &(&1["argv0"] == "claude")) || List.first(fg) || %{}
+      agent = Enum.find(fg, &(&1["argv0"] in @agent_bins)) || List.first(fg) || %{}
 
       %{
         name: s["name"],
         status: s["status"] || "unknown",
         shell_pid: info["shell_pid"],
-        agent_pid: claude["pid"],
-        cwd: claude["cwd"] || s["cwd"]
+        agent_pid: agent["pid"],
+        cwd: agent["cwd"] || s["cwd"]
       }
     end
   end
@@ -423,7 +425,7 @@ defmodule Hq.Mem do
   end
 
   defp other_label(%{"type" => "container"}), do: "other containers"
-  defp other_label(%{"kind" => "agent"}), do: "Claude (not in hq)"
+  defp other_label(%{"kind" => "agent"}), do: "agents (not in hq)"
   defp other_label(%{"kind" => kind}) when is_binary(kind), do: kind
   defp other_label(%{"name" => name}), do: name
 
@@ -495,8 +497,7 @@ defmodule Hq.Mem do
     argv0 = List.first(bins, "")
 
     cond do
-      MapSet.member?(agent_pids, p.pid) or argv0 == "claude" or
-        Path.basename(p.comm) == "claude" or String.contains?(p.comm, "/claude/versions/") ->
+      MapSet.member?(agent_pids, p.pid) or agent_process?(p, argv0, bins, args) ->
         "agent"
 
       String.contains?(args, "Gradle Test Executor") or Enum.any?(bins, &(&1 in @test_bins)) ->
@@ -513,6 +514,14 @@ defmodule Hq.Mem do
       true ->
         nil
     end
+  end
+
+  defp agent_process?(p, argv0, bins, args) do
+    argv0 in @agent_bins or
+      Path.basename(p.comm) in @agent_bins or
+      String.contains?(p.comm, "/claude/versions/") or
+      (argv0 in ["node", "bun"] and Enum.at(bins, 1) in ["gemini", "gemini.js"]) or
+      String.contains?(args, "@google/gemini-cli/")
   end
 
   @aliases %{

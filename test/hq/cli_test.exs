@@ -768,12 +768,33 @@ defmodule Hq.CLITest do
       assert :ok = Hq.CLI.require_pane("spawn")
     end
 
-    test "decorate/1 marks a request from a Claude session, and only then" do
-      System.put_env("CLAUDECODE", "1")
-      assert Hq.CLI.decorate(%{})["caller_is_agent"] == true
+    test "decorate/1 marks a request from an agent session (claude, agy, gemini), and only then" do
+      for var <- ["CLAUDECODE", "ANTIGRAVITY_AGENT", "GEMINI_CLI"] do
+        System.put_env(var, "1")
+        assert Hq.CLI.decorate(%{})["caller_is_agent"] == true
+        System.delete_env(var)
+      end
 
-      System.delete_env("CLAUDECODE")
       refute Map.has_key?(Hq.CLI.decorate(%{}), "caller_is_agent")
+    end
+
+    test "spawn: an agy or gemini session outside a Herdr pane is refused" do
+      System.delete_env("HERDR_PANE_ID")
+      :ok = stop_supervised(Hq.Control)
+
+      for var <- ["ANTIGRAVITY_AGENT", "GEMINI_CLI"] do
+        System.put_env(var, "1")
+
+        try do
+          assert {:error, %{"code" => "no_pane", "message" => message}} =
+                   Hq.CLI.require_pane("spawn")
+
+          assert message =~ "outside a Herdr pane"
+          assert message =~ "hq register"
+        after
+          System.delete_env(var)
+        end
+      end
     end
 
     test "other verbs are unaffected by a missing HERDR_PANE_ID" do

@@ -7,6 +7,15 @@
 #   All other settings and hooks are kept. An activity.sh hook from another
 #   checkout of hq is replaced. A statusLine of your own is kept, with a note:
 #   the context bar then does not show.
+# - Antigravity CLI (agy), when installed or configured:
+#   - ${AGY_CONFIG_DIR:-${ANTIGRAVITY_APP_DATA_DIR:-~/.gemini/antigravity-cli}}/settings.json:
+#     statusLine runs sidebar/statusline.sh (with stack_with_default: true).
+#   - ${AGY_HOOKS_DIR:-~/.gemini/config}/hooks.json:
+#     adds the `hq-activity` named hook running sidebar/activity.sh.
+# - Gemini CLI (gemini), when installed or configured:
+#   - ${GEMINI_CLI_HOME:-~/.gemini}/settings.json:
+#     adds hooks (BeforeAgent, BeforeTool, AfterTool, AfterModel, AfterAgent,
+#     SessionEnd) running sidebar/activity.sh (activity and context bar).
 # - Herdr's config file ($HERDR_CONFIG_PATH, or the one `herdr --help` names):
 #   gets the agent rows with $ctx, $activity and $mem if it has no
 #   [ui.sidebar.agents] yet. The row that an earlier hq added gets $mem
@@ -33,10 +42,31 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
+write_json_change() {
+  local file=$1 new=$2 created=$3 label=$4 what=$5 tmp
+  if [ "$(jq -S . "$file")" = "$(jq -S . <<< "$new")" ]; then
+    say "$label already set up ($file)"
+  else
+    tmp="$file.tmp-hq-$$"
+    printf '%s\n' "$new" > "$tmp"
+    if [ "$created" -eq 1 ]; then
+      replace "$tmp" "$file"
+      say "created $file with $what"
+    else
+      cp -p "$file" "$file.bak-hq-$stamp"
+      replace "$tmp" "$file"
+      say "added $what to $file (backup: $file.bak-hq-$stamp)"
+    fi
+  fi
+}
+
 # ---- Claude Code settings -------------------------------------------------
 
 claude_settings() {
-  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" file new tmp created=0
+  if [ -z "${CLAUDE_CONFIG_DIR:-}" ] && ! command -v claude >/dev/null 2>&1 && [ ! -d "$HOME/.claude" ]; then
+    return
+  fi
+  local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" file new created=0
   file="$dir/settings.json"
   mkdir -p "$dir"
   if [ ! -s "$file" ]; then echo '{}' > "$file"; created=1; fi
@@ -74,25 +104,106 @@ claude_settings() {
       else . end
   ' "$file")
 
-  if [ "$(jq -S . "$file")" = "$(jq -S . <<< "$new")" ]; then
-    say "Claude Code settings already set up ($file)"
-  else
-    tmp="$file.tmp-hq-$$"
-    printf '%s\n' "$new" > "$tmp"
-    if [ "$created" -eq 1 ]; then
-      replace "$tmp" "$file"
-      say "created $file with the statusline and hooks"
-    else
-      cp -p "$file" "$file.bak-hq-$stamp"
-      replace "$tmp" "$file"
-      say "added the statusline and hooks to $file (backup: $file.bak-hq-$stamp)"
-    fi
-  fi
+  write_json_change "$file" "$new" "$created" "Claude Code settings" "the statusline and hooks"
 
   if [ "$(jq -r '.statusLine.command // ""' "$file")" != "$statusline" ]; then
     note "$file keeps your own statusLine, so the context bar does not show."
     note "  To use hq's: set statusLine.command to $statusline"
   fi
+}
+
+# ---- Antigravity CLI (agy) settings & hooks -------------------------------
+
+agy_settings() {
+  if [ -z "${AGY_CONFIG_DIR:-}" ] && [ -z "${ANTIGRAVITY_APP_DATA_DIR:-}" ] && [ -z "${AGY_HOOKS_DIR:-}" ] \
+     && ! command -v agy >/dev/null 2>&1 \
+     && [ ! -d "$HOME/.gemini/antigravity-cli" ] && [ ! -d "$HOME/.gemini/config" ]; then
+    return
+  fi
+
+  local dir="${AGY_CONFIG_DIR:-${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}}"
+  local file="$dir/settings.json" new created=0
+  mkdir -p "$dir"
+  if [ ! -s "$file" ]; then echo '{}' > "$file"; created=1; fi
+  if ! jq empty "$file" 2>/dev/null; then
+    note "$file is not valid JSON, so the statusline was not added."
+  else
+    new=$(jq --arg sl "$statusline" '
+      if .statusLine == null or ((.statusLine.command // "") | endswith("/sidebar/statusline.sh"))
+      then .statusLine = {type: "command", command: $sl, enabled: true, stack_with_default: true}
+      else . end
+    ' "$file")
+
+    write_json_change "$file" "$new" "$created" "Antigravity CLI settings" "the statusline"
+
+    if [ "$(jq -r '.statusLine.command // ""' "$file")" != "$statusline" ]; then
+      note "$file keeps your own statusLine, so the context bar does not show."
+      note "  To use hq's: set statusLine.command to $statusline"
+    fi
+  fi
+
+  local hdir="${AGY_HOOKS_DIR:-$HOME/.gemini/config}"
+  local hfile="$hdir/hooks.json" hnew hcreated=0
+  mkdir -p "$hdir"
+  if [ ! -s "$hfile" ]; then echo '{}' > "$hfile"; hcreated=1; fi
+  if ! jq empty "$hfile" 2>/dev/null; then
+    note "$hfile is not valid JSON, so the hooks were not added."
+    return
+  fi
+
+  # Named hook `hq-activity` lives alongside any other hooks in hooks.json
+  # (such as Herdr's own agent-state hook).
+  hnew=$(jq --arg a "$activity" '
+    .["hq-activity"] = {
+      PreInvocation: [{type: "command", command: $a, timeout: 5}],
+      PreToolUse: [{matcher: "run_command", hooks: [{type: "command", command: $a, timeout: 5}]}],
+      PostToolUse: [{matcher: "run_command", hooks: [{type: "command", command: $a, timeout: 5}]}],
+      Stop: [{type: "command", command: $a, timeout: 5}]
+    }
+  ' "$hfile")
+
+  write_json_change "$hfile" "$hnew" "$hcreated" "Antigravity CLI hooks" "the activity hooks"
+}
+
+# ---- Gemini CLI settings & hooks ------------------------------------------
+
+gemini_settings() {
+  if [ -z "${GEMINI_CLI_HOME:-}" ] && ! command -v gemini >/dev/null 2>&1 && [ ! -f "$HOME/.gemini/settings.json" ]; then
+    return
+  fi
+
+  local dir="${GEMINI_CLI_HOME:-$HOME/.gemini}" file new created=0
+  file="$dir/settings.json"
+  mkdir -p "$dir"
+  if [ ! -s "$file" ]; then echo '{}' > "$file"; created=1; fi
+  if ! jq empty "$file" 2>/dev/null; then
+    note "$file is not valid JSON, so the Gemini CLI hooks were not added."
+    return
+  fi
+
+  # Gemini CLI hook timeouts are in milliseconds (5000 = 5 s).
+  new=$(jq --arg a "$activity" '
+    def ours: (.command // "") | endswith("/sidebar/activity.sh");
+    def entry($m):
+      {hooks: [{name: "hq-activity", type: "command", command: $a, timeout: 5000}]}
+      + (if $m then {matcher: $m} else {} end);
+    .hooks = (.hooks // {})
+    | reduce (
+        ["BeforeAgent", null],
+        ["BeforeTool", "run_shell_command"],
+        ["AfterTool", "run_shell_command"],
+        ["AfterModel", null],
+        ["AfterAgent", null],
+        ["SessionEnd", null]
+      ) as [$e, $m] (.;
+        .hooks[$e] = (
+          [(.hooks[$e] // [])[]
+            | .hooks = [(.hooks // [])[] | select(ours | not)]
+            | select((.hooks | length) > 0)]
+          + [entry($m)]))
+  ' "$file")
+
+  write_json_change "$file" "$new" "$created" "Gemini CLI settings" "the hooks"
 }
 
 # ---- Herdr config -----------------------------------------------------------
@@ -149,4 +260,6 @@ herdr_rows() {
 }
 
 claude_settings
+agy_settings
+gemini_settings
 herdr_rows

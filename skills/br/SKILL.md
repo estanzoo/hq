@@ -66,7 +66,7 @@ br --db "$B" lint <id> <id> ...             # missing template sections
 | Acceptance criteria (`--acceptance-criteria`) | Statements a reviewer can check: a behaviour, a test that exists, a command and its result. "Works well" is not one. `br lint` reads the DESCRIPTION, not this field: the description must also hold a `## Acceptance Criteria` heading (an epic: `## Success Criteria`; a bug: `## Steps to Reproduce`), so write the criteria under that heading in the description and in the field. |
 | Prerequisites (`--prerequisites`) | What must be true before the work starts: a decision from the user, an approval, another bead's output. |
 | Agent context (`--agent-context`) | Where to start reading: files, reports of earlier beads, the commands for the gates. The field is JSON: pass `@file.json` (or `@file.yaml`), for example `{"where_to_start": "..."}`. Plain text is refused. |
-| Dependencies | Every bead whose output this one reads, and every bead that changes the same files (see 5). |
+| Dependencies | Every bead whose output this one reads, and every bead that changes the same files (see 5). In the description, say which kind each one is: reads its output, same files, or must land first. |
 
 An epic also holds the settled decisions, the hard rules, what is out of scope, and
 "Success Criteria": how the user will know the whole feature is done.
@@ -112,6 +112,18 @@ writes this?
   time. Chain them with `br dep add`, even when neither reads the other's output.
 - A bead that needs the user (an approval, a manual check, an apply, a merge) names that step and
   the user as its owner.
+- A **contract** is a name that two or more beads use: a table or migration, an exported type, a
+  route or RPC signature, a stored or wire format, a value list, a shared component's props. Find
+  the contracts by a search of the bead texts for shared names. The number of beads that a bead
+  unblocks does not show them.
+- Each contract has one owner bead, and the owner bead states the shape. Ask: "if the worker made
+  a different reasonable choice, which beads would need a rewrite?" Write each such choice as a
+  decision, under a line `Contract:` in the description. When you cannot state it, settle it
+  first: the user decides a product choice, and a research or spike bead answers a question about
+  facts.
+- A race (two or three workers build the same bead, and the user selects one result) costs two or
+  three builds. Most epics need none. Do not plan a race for a contract: settle its shape as
+  above. A race is for a decision that the user changed while the epic runs (see 7).
 - After every change to the graph: `br dep cycles`.
 
 ## 6. Before any worker starts
@@ -120,11 +132,53 @@ writes this?
 - [ ] Every "every / all / never / only" has its list from a code search (rule 4).
 - [ ] Every code fact has a path that exists at the base commit.
 - [ ] Every open decision is settled, or named as a prerequisite with its owner.
+- [ ] Every name that two or more beads use has one owner bead, and its shape is written there
+      (see 5).
 - [ ] No two beads that can run together change the same files.
 - [ ] `br dep cycles` finds none, and `br ready` shows the beads you expect to start first.
 
 If a list is missing, send a read-only research task first. It costs minutes. A fix round costs a
 worker's full build and test cycle.
+
+### A second opinion from Gemini
+
+A different model checks the beads against the code and tries to prove them wrong. Do it when
+the epic has an "every / all / never / only" list, a contract with several readers, or a
+migration, and when the user asks. It needs `agy` (the Antigravity CLI) on the PATH. If `agy` is
+missing or not signed in, tell the user. Do not use a Claude subagent in its place.
+
+The bead text and the code go to Google. Put no secret and no personal data in the file.
+
+1. Make a new folder outside the repository with `mktemp -d`. In the steps below, `$T` stands for
+   its path. Write the path itself.
+2. Write the epic and each open child into `$T/beads/beads.md`, with `br --db "$B" show <id>`.
+3. Make a throwaway worktree at the commit the work starts from:
+   `git worktree add --detach $T/code <base>`. Never run the check in a worktree that someone
+   works in: `agy` can change files in this mode, whatever its task says.
+4. Write this task into `$T/task.md`, with the real path of the bead file:
+
+   > The file `$T/beads/beads.md` holds work items ("beads") for the code in this directory. Each
+   > bead makes claims about the code: a file, a name, a default, a list of every place, a test
+   > file, a status code. Try to prove the claims false. For each claim you prove false, give the
+   > bead id, the claim, and the proof: a file path and line, or the search you ran and what it
+   > found. Also give each reader or writer that a list does not hold. Leave out what you cannot
+   > prove, and leave out opinions on style or scope. Do not change, create or delete any file.
+   > "No false claim found" is a correct answer.
+
+5. Run it in the background, from the throwaway worktree:
+
+   ```bash
+   cd $T/code && agy -p "$(cat $T/task.md)" --model gemini-4-neon-high \
+       --add-dir $T/beads --print-timeout 900s > $T/report.md
+   ```
+
+   Do not add `--mode plan`: with `-p` it stops before it answers.
+6. `git -C $T/code status --short` must print nothing. If it prints something, tell the user
+   what. Then remove the worktree: `git worktree remove --force $T/code`.
+7. Each finding in `$T/report.md` is a claim about the code. Check it as rule 4 says before you
+   change a bead. Correct the bead for each finding you confirm, and add a dated note
+   "(gemini check)". Drop the others.
+8. Tell the user how many findings came, how many you confirmed, and which beads changed.
 
 ## 7. While the epic runs
 
@@ -135,6 +189,25 @@ worker's full build and test cycle.
   report and section it comes from.
 - A decision that changes the plan goes where the project records decisions (for example the PR's
   decisions section), and into the beads it touches.
+- When the user changes a decision, the change is a new bead. What the user can say decides its
+  form:
+
+  | The user | Do |
+  |---|---|
+  | states the new choice | Write one bead with the decision in it. No race. |
+  | says what is wrong, but not what is right | Propose a race of two or three variants. |
+  | changes the same screen or contract a second time | Propose a race, even when the user states a choice. |
+
+- A race bead names its variants in the description ("A: keep the list, add filters. B: replace
+  the list with cards"). Each variant changes only the thing that the user will compare. The
+  changes that follow from the selection go into a later bead, written after the user selects.
+  Say how the user looks at each result: the command, and a different port for each worker that
+  starts a server.
+- A race changes one thing: the variant, or the model that builds it (the same bead for a Claude
+  worker and a Gemini worker, kind `agy`). Never both, or the user cannot tell what made the difference.
+- The user is the judge. When the user agrees to the race, record the number of workers and
+  their kinds: `--append-notes "2026-01-31 (user): arena: 3 (claude, claude, agy)"`. The hq
+  orchestrator reads this note (hq skill, "A race").
 - Close a bead with what landed and the commit ids. Then tell the worker that its work is done.
 - When a bead turns out too big, split it and move the dependencies. Then rewrite BOTH
   descriptions, so that each bead is complete without the other: its own what and why, its own

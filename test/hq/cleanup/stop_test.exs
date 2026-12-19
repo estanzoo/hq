@@ -137,11 +137,11 @@ defmodule Hq.Cleanup.StopTest do
       r = plan([target("a")], f)
       assert r["stop"] == []
       assert reason(r, 900) == "the hq daemon itself"
-      assert reason(r, 899) == "a parent process of the hq daemon or of a Claude session"
-      assert reason(r, 500) == "a parent process of the hq daemon or of a Claude session"
+      assert reason(r, 899) == "a parent process of the hq daemon or of an agent session"
+      assert reason(r, 500) == "a parent process of the hq daemon or of an agent session"
     end
 
-    test "a Claude session in the worktree that is not under the worker's pane keeps everything" do
+    test "an agent session (claude, agy, gemini) in the worktree not under the worker's pane keeps everything" do
       f =
         facts([p(30, 1, "claude", 400), p(31, 1, "node", 200)], %{
           30 => "#{@r}/a",
@@ -150,8 +150,37 @@ defmodule Hq.Cleanup.StopTest do
 
       r = plan([target("a")], f)
       assert r["stop"] == []
-      assert reason(r, 30) == "a Claude session works there (pid 30)"
-      assert reason(r, 31) == "a Claude session works there (pid 30)"
+      assert reason(r, 30) == "an agent session works there (pid 30)"
+      assert reason(r, 31) == "an agent session works there (pid 30)"
+
+      agy_f =
+        facts([p(32, 1, "/Users/me/.local/bin/agy", 400), p(33, 1, "node", 200)], %{
+          32 => "#{@r}/a",
+          33 => "#{@r}/a"
+        })
+
+      agy_r = plan([target("a")], agy_f)
+      assert agy_r["stop"] == []
+      assert reason(agy_r, 33) == "an agent session works there (pid 32)"
+
+      gemini_f =
+        facts(
+          [
+            p(
+              34,
+              1,
+              "node",
+              400,
+              "node /opt/lib/node_modules/@google/gemini-cli/bundle/gemini.js"
+            ),
+            p(35, 1, "node", 200)
+          ],
+          %{34 => "#{@r}/a", 35 => "#{@r}/a"}
+        )
+
+      gemini_r = plan([target("a")], gemini_f)
+      assert gemini_r["stop"] == []
+      assert reason(gemini_r, 35) == "an agent session works there (pid 34)"
     end
 
     test "the worker's own Claude session, under its closing pane, does not keep the worktree" do
@@ -240,7 +269,7 @@ defmodule Hq.Cleanup.StopTest do
       f = facts(procs, %{90 => "#{@r}/old", 91 => "#{@r}/old"})
       r = plan([target("old", stray: true)], f)
       assert r["stop"] == []
-      assert reason(r, 91) == "a Claude session works there (pid 90)"
+      assert reason(r, 91) == "an agent session works there (pid 90)"
     end
 
     test "leftovers in a not-sure folder, or in a removed folder with no record, are only shown" do
@@ -354,11 +383,11 @@ defmodule Hq.Cleanup.StopTest do
 
       r = plan([target("a")], f)
       assert r["stop"] == []
-      assert [%{"reason" => "a Claude session works there (pid 30)"}] = compose.(r["kept"])
+      assert [%{"reason" => "an agent session works there (pid 30)"}] = compose.(r["kept"])
 
       r = plan([target("a", stray: true)], f)
       assert r["stop"] == [] and r["kept"] == []
-      assert [%{"reason" => "a Claude session works there (pid 30)"}] = compose.(r["unsure"])
+      assert [%{"reason" => "an agent session works there (pid 30)"}] = compose.(r["unsure"])
     end
 
     test "a project named only after the worktree is its own only when it starts at the top" do

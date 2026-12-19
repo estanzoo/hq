@@ -726,20 +726,21 @@ defmodule Hq.CLI do
   end
 
   # A person at a plain terminal may `hq spawn` by hand: the worker's parent
-  # is then "operator", and nobody expects it to report anywhere. A Claude
-  # session outside Herdr is different: it believes it is an orchestrator,
-  # but its workers could not `hq send` it anything, `hq cleanup` and the run
-  # record would never see them, and it improvises around that (workers
-  # writing result files it merges itself). Claude Code sets CLAUDECODE in
-  # every command it runs, which is what tells the two apart. The daemon
-  # refuses the in-pane-but-unregistered case (see the handler's `spawn`).
+  # is then "operator", and nobody expects it to report anywhere. An agent
+  # session (Claude Code, Antigravity CLI, or Gemini CLI) outside Herdr is
+  # different: it believes it is an orchestrator, but its workers could not
+  # `hq send` it anything, `hq cleanup` and the run record would never see
+  # them, and it improvises around that (workers writing result files it
+  # merges itself). Each CLI sets its own marker env var in commands it runs,
+  # which is what tells the two apart. The daemon refuses the
+  # in-pane-but-unregistered case (see the handler's `spawn`).
   def require_pane("spawn") do
     if agent_caller?() and System.get_env("HERDR_PANE_ID") == nil do
       {:error,
        %{
          "code" => "no_pane",
          "message" =>
-           "you are a Claude session outside a Herdr pane ($HERDR_PANE_ID is unset)\n" <>
+           "you are an agent session outside a Herdr pane ($HERDR_PANE_ID is unset)\n" <>
              "     Workers you spawn could not report to you, and hq could not clean them up.\n" <>
              "     Stop and ask the user to open this session in Herdr and run " <>
              "`hq register <name>`.\n" <>
@@ -752,7 +753,9 @@ defmodule Hq.CLI do
 
   def require_pane(_verb), do: :ok
 
-  defp agent_caller?, do: System.get_env("CLAUDECODE") not in [nil, ""]
+  @agent_env_vars ["CLAUDECODE", "ANTIGRAVITY_AGENT", "GEMINI_CLI"]
+
+  defp agent_caller?, do: Enum.any?(@agent_env_vars, &(System.get_env(&1) not in [nil, ""]))
 
   # The args-decoration pipeline `run_verb/1` applies before every request:
   # the caller's own identity comes from the pane it is running in. Public
@@ -763,7 +766,7 @@ defmodule Hq.CLI do
   @spec decorate(map()) :: map()
   def decorate(args), do: args |> put_self("from") |> put_self_name() |> put_caller_kind()
 
-  # Tells the daemon the request comes from a Claude session, so it can
+  # Tells the daemon the request comes from an agent session, so it can
   # refuse a spawn whose parent it can only call "operator" (see
   # `require_pane("spawn")` above).
   defp put_caller_kind(args) do
@@ -888,16 +891,18 @@ defmodule Hq.CLI do
 
   defp usage(code) do
     IO.puts("""
-    hq — message bus for Claude Code sessions in Herdr panes
+    hq — message bus for coding agent sessions in Herdr panes
 
       hq register <name>              name this pane and start supervising it
       hq spawn <name> [flags]         create a supervised agent
-          --worktree --base <ref> --cwd <path> --kind <kind>
+          --worktree --base <ref> --cwd <path> --kind <claude|agy|gemini|...>
           --task "<text>" --permissive
-          --model <model>             e.g. opus; default $HQ_WORKER_MODEL,
-                                      else Claude Code's default model
-          --settings <file>           Claude Code settings layered on the worker;
-                                      default $HQ_WORKER_SETTINGS
+          --model <model>             e.g. opus, gemini-4-neon-high; default
+                                      $HQ_WORKER_MODEL (claude only), else the
+                                      agent's default model
+          --settings <file>           settings file layered on the worker
+                                      (claude, agy); default $HQ_WORKER_SETTINGS
+                                      (claude only)
       hq send <name> "<message>"      queue a message; delivered when idle
       hq ls                           live sessions, status, mailbox depth, parent
       hq mem                          memory of each worker and what it is for,

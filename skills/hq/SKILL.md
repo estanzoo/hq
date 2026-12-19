@@ -1,11 +1,11 @@
 ---
 name: hq
-description: Use when coordinating several Claude Code sessions as an orchestrator — running an epic across parallel worker agents, spawning workers in worktrees, or sending a message to another named session. Requires a running Herdr server and the hq daemon.
+description: Use when coordinating several coding agent sessions (Claude Code, Antigravity CLI `agy`, or Gemini CLI `gemini`) as an orchestrator — running an epic across parallel worker agents, spawning workers in worktrees, or sending a message to another named session. Requires a running Herdr server and the hq daemon.
 ---
 
 # hq — coordinating parallel sessions
 
-`hq` lets Claude Code sessions running in Herdr panes message each other.
+`hq` lets coding agent sessions running in Herdr panes message each other.
 Messages are queued and typed into the target session's visible I/O when it
 next goes idle, so an arriving message is also the target's wakeup. A worker
 that is still working 20 seconds later gets the message anyway, after its
@@ -94,8 +94,9 @@ and `collection` = `epics`; your document id is the epic's bead id.
   entries you did not mean to change. The one exception is the priorities in
   write 7.
 - **Time** is ISO 8601 UTC: `date -u +%Y-%m-%dT%H:%M:%SZ`.
-- **Your session id** is `$CLAUDE_CODE_SESSION_ID` (`echo $CLAUDE_CODE_SESSION_ID`).
-  It is what lets the user reopen this conversation later, so always record it.
+- **Your session id** is `$CLAUDE_CODE_SESSION_ID` in Claude Code or
+  `$ANTIGRAVITY_CONVERSATION_ID` in Antigravity CLI (`agy`). It is what lets
+  the user reopen this conversation later, so always record it.
 
 **1. When you register.** `get` your document first: an epic can be resumed by
 a new orchestrator, and its entry may already exist.
@@ -131,6 +132,7 @@ a new orchestrator, and its entry may already exist.
   "workers": {
     "<worker name>": {
       "name": "<worker name>",
+      "kind": "<claude, or the --kind you passed>",
       "bead": "<bead id>",
       "bead_title": "<bead title>",
       "branch": "<its branch, from git worktree list>",
@@ -149,8 +151,10 @@ sentence asks the worker for its session id.
 
 **4. When a worker reports it is done**, `update` its entry with
 `session_id` (from its `session:` line), `"status": "done"`, `finished_at`,
-and the epic's `updated_at`. If its report has no `session:` line, ask for it
-with `hq send` before you record it.
+and the epic's `updated_at`. If a `claude` or `agy` worker's report has no
+`session:` line, ask for it with `hq send` before you record it. Other kinds
+(such as `gemini`) have no session id to echo: record them without one and do
+not ask.
 
 **5. When the work lands** (step 7 below), `update` `"status": "landed"`,
 `landed_at`, `landed_commits`, and `"landed": true` on each worker whose
@@ -269,6 +273,8 @@ removes it or stops anything in it. **Ledger:** record `feature_branch` and `fea
 
 **Each task runs in its own worktree, on its own branch, based on the merge of
 the branches of the tasks it depends on.** One task per agent, always.
+(Several agents for one task is a race, and needs the user's agreement: see
+"A race" below.)
 Batching several tasks into one agent carries each task's context into the
 next and turns a single wedge into the loss of the whole chain; do it only for
 a change that genuinely cannot be committed in pieces.
@@ -296,6 +302,9 @@ renamed it, so read it rather than assuming `agent/<name>`:
 ```bash
 git worktree list          # every worktree, with the branch checked out in it
 ```
+
+A bead that was a race has several worktrees. Its branch is the branch of the
+worker the user selected: read it from the ledger, not from this list.
 
 **End every `--task` with this closing text.** Workers never read this skill,
 so the closing text is how they learn where to take their questions and how
@@ -369,6 +378,67 @@ hq spawn ev-limit-4 --cwd "$PWD/.worktree/ev-limit-4" \
 Always give `--cwd` an **absolute** path, as above. hq hands it to its daemon,
 which does not share your working directory — a relative path is resolved
 against wherever the daemon happened to start, not where you are.
+
+### A race: several workers for one bead
+
+A bead is a race only when its notes hold a line such as
+`arena: 3 (claude, claude, agy)`. The user agreed to it there: that many
+workers build the bead, and the user selects one result (br skill, section 7).
+Never start a race without that note, and never add a worker to one.
+
+1. **Spawn every worker on the same base**, the base that step 3 gives the
+   bead, each in its own worktree. Name them with the bead's suffix and a
+   letter: `ca-ingress-3a`, `ca-ingress-3b`, `ca-ingress-3c`.
+2. **Give each worker the whole bead.** When the bead names variants, add
+   which one: "Build variant B only." When the race compares models, every
+   worker gets the same task. Give each worker that starts a server its own
+   port, from the bead.
+3. **Kinds.** The note gives one kind for each worker. For a kind that is not
+   `claude`, follow "Workers that are not Claude Code" below.
+4. **Ledger:** write 3 for each worker, with two more fields: `"race"` (the
+   bead id) and `"variant"` (the variant's letter, or the model).
+5. **Wait for all of them.** Start no bead that depends on the race. When
+   every worker has reported, or one has failed, put ONE item to the user
+   (ledger write 7, `kind: question`, `options` = the worker names). For each
+   candidate give the worker name, its variant or model, its worktree path,
+   and how to look at the result. Give no recommendation. Do say which
+   candidates fail the bead's acceptance criteria, with the failing check.
+6. **When the user selects**, the selected worker is done (write 4), and its
+   branch is the bead's branch for every bead that depends on it. For each
+   other worker, `update` `"status": "discarded"`, and tell it with `hq send`
+   that its result was not selected and it must stop. Do not merge a
+   discarded branch. Leave its pane and its branch.
+7. **A part of a discarded result that the user wants** goes to the selected
+   worker as a follow-up task that names the branch and the files.
+8. **Close the bead** with the selected worker's commits, and append a dated
+   note: which worker the user selected, and the user's reason in their words.
+
+### Workers that are not Claude Code
+
+`hq spawn --kind <kind>` starts another agent program in the pane. For a
+Gemini model use `--kind agy` (the Antigravity CLI) with
+`--model gemini-4-neon-high`; `agy models` lists the models. Messages, `hq ls`
+and worktrees work the same. These things differ:
+
+- Each program has its own flags. `agy` takes `--model`, `--permissive` and
+  `--settings` (a file of its own settings, not a Claude Code one). `gemini`
+  takes `--model` and `--permissive`. Any other kind takes none of the three.
+  hq refuses the spawn with `unsupported_option` and creates nothing.
+- `$HQ_WORKER_MODEL` and `$HQ_WORKER_SETTINGS` do not apply. The worker runs
+  its program's default model unless you pass `--model`.
+- Without `--permissive` the worker asks for approvals, and only the user
+  answers them. `--permissive` has the same rule as for a `claude` worker:
+  only when the user asked for an unattended run.
+- It does not load `CLAUDE.md` (`agy` and `gemini` read `GEMINI.md` and
+  `AGENTS.md`, and discover skills installed under `~/.agents/skills/`). Put
+  any project rules that live only in `CLAUDE.md`, plus the gate commands, in
+  `--task`.
+- For `agy` workers, replace `$CLAUDE_CODE_SESSION_ID` in the closing text
+  with `$ANTIGRAVITY_CONVERSATION_ID`. For other non-`claude` kinds (such as
+  `gemini`), leave the session-id sentence out of the closing text (see ledger
+  write 4).
+- If the spawn fails, tell the user. Do not put a `claude` worker in its place:
+  the user agreed to the kinds in the note.
 
 ### 6. Watch, and let workers report
 
@@ -459,7 +529,8 @@ finished result in `.worktree/<your-name>`.
    On a conflict, `git -C .worktree/<your-name> merge --abort` and stop:
    resolve it yourself, spawn a worker to resolve it, or ask the user.
 5. **Confirm nothing was missed.** Every task's branch must now be inside the
-   feature branch:
+   feature branch. The branch of a `discarded` race worker is the exception:
+   it must not be:
 
    ```bash
    git merge-base --is-ancestor <task branch> <feature branch> && echo landed
@@ -555,6 +626,10 @@ rather than waiting to be asked.
   already-running daemon to pick up the new build.
 - One task per agent, each in its own worktree, based on the merge of its
   dependencies' branches.
+- Several workers on one bead only for a race: the bead's notes hold
+  `arena: N (...)`, and the user selects the result.
+- `--model`, `--permissive` and `--settings` work only with the kinds
+  `claude`, `agy` and `gemini` (`gemini` has no `--settings`).
 - hq never merges. When a task has several dependencies you merge their
   branches into its worktree yourself, before spawning — and stop on a
   conflict rather than spawning onto it.
