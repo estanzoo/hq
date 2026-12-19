@@ -73,35 +73,56 @@ names what currently holds it — shorten differently and register again.
 
 ## Record yourself in the epic ledger
 
-The user keeps a record of every epic in the **hq Epic Ledger**, https://claude.ai/artifact/QDXVmVJS8MJr9qvWXyM7Ez —
-its orchestrator, its workers, the command that reopens each
-conversation, and what waits on the user. You keep your own epic's entry current, and you are its only
-writer. Create it the moment you register.
+The user keeps a record of every epic in the local **hq Epic Ledger**, served
+by the `hq` daemon (`hq ledger` prints the URL; `hq ledger open` opens it in
+the browser, where updates appear live). It tracks each epic's orchestrator,
+its workers, the command that reopens each conversation, and what waits on the
+user. You keep your own epic's entry current, and you are its only writer.
+Create it the moment you register.
 
-Write with the `ArtifactData` tool. Every call passes `url` = the link above
-and `collection` = `epics`; your document id is the epic's bead id.
+Read and write with `hq ledger` (works identically from Claude Code, `agy`,
+and `gemini`). Your document id is the epic's bead id:
+
+```bash
+hq ledger get <epic-id>                        # print current JSON (exits 1 if missing)
+hq ledger set <epic-id> - <<'JSON'             # create or replace the epic document
+{ ... }
+JSON
+hq ledger update <epic-id> - <<'JSON'          # deep-merge into the epic document
+{ ... }
+JSON
+```
+
+Inline JSON (`hq ledger update <epic-id> '{"status":"landed"}'`) and
+`--file <path>` are also accepted. Each write appends a JSON line
+(`{"doc_id": "...", "op": "set" | "update", "data": {...}}`) to
+`~/.hq/ledger-pending.jsonl`, which the daemon replays in order on top of
+`~/.hq/ledger-export/epics/*.json` and pushes to open browsers immediately.
 
 **Rules for every write**
 
-- **Read, then write.** `get` the document, then `update` it with `if_version`
-  set to the `version` you just read. If the write is refused because the
-  version changed, `get` it again and repeat the same update.
 - **Write one entry at a time.** Workers live under `workers.<worker-name>`,
   your sessions under `sessions.<session-id>`, and what waits on the user
-  under `questions.<id>`. An `update` merges nested objects, so writing one
-  worker, or one field of one worker, never touches the others. Never resend
-  the whole `workers`, `sessions` or `questions` map — you would overwrite
-  entries you did not mean to change. The one exception is the priorities in
-  write 7.
+  under `questions.<id>`. An `update` deep-merges nested objects, so writing
+  one worker, or one field of one worker, never touches the others. Never
+  resend the whole `workers`, `sessions` or `questions` map — you would
+  overwrite entries you did not mean to change. The one exception is the
+  priorities in write 7.
+- **Deleting a key:** pass `{"__delete__": true}` as that key's value in an
+  `update` (used to remove `priority` on closed questions).
 - **Time** is ISO 8601 UTC: `date -u +%Y-%m-%dT%H:%M:%SZ`.
-- **Your session id** is `$CLAUDE_CODE_SESSION_ID` in Claude Code or
-  `$ANTIGRAVITY_CONVERSATION_ID` in Antigravity CLI (`agy`). It is what lets
-  the user reopen this conversation later, so always record it.
+- **Your session id and kind:**
+  - Claude Code: `$CLAUDE_CODE_SESSION_ID`, `"kind": "claude"`
+  - Antigravity CLI (`agy`): `$ANTIGRAVITY_CONVERSATION_ID`, `"kind": "agy"`
+  - Gemini CLI (`gemini`): has no session id; omit the `sessions` entry (use
+    `"sessions": {}` on `set`).
+  Recording your session id and `kind` lets the ledger show the exact reopen
+  command (`claude --resume <id>` or `agy --conversation <id>`).
 
-**1. When you register.** `get` your document first: an epic can be resumed by
-a new orchestrator, and its entry may already exist.
+**1. When you register.** Check `hq ledger get <epic>` first: an epic can be
+resumed by a new orchestrator, and its entry may already exist.
 
-- If it does not exist, `set` it:
+- If it does not exist, run `hq ledger set <epic> - <<'JSON'`:
 
   ```json
   {
@@ -113,18 +134,27 @@ a new orchestrator, and its entry may already exist.
     "source": "self-reported",
     "started_at": "<now>",
     "updated_at": "<now>",
-    "sessions": { "<your session id>": { "cwd": "<absolute $PWD>", "started_at": "<now>" } },
+    "sessions": {
+      "<your session id>": {
+        "cwd": "<absolute $PWD>",
+        "started_at": "<now>",
+        "kind": "<claude or agy>"
+      }
+    },
     "workers": {}
   }
   ```
 
-- If it exists, `update` it with `"status": "running"`, `"orchestrator"`,
-  `"updated_at"`, and your own entry under `sessions`.
+  (For a `gemini` orchestrator, set `"sessions": {}`.)
 
-**2. When you set up the feature worktree** (step 2 below), `update`
+- If it exists, run `hq ledger update <epic> - <<'JSON'` with
+  `"status": "running"`, `"orchestrator"`, `"updated_at"`, and your own entry
+  under `sessions` (when you have a session id).
+
+**2. When you set up the feature worktree** (step 2 below), `hq ledger update`
 `feature_branch` and `feature_worktree` (absolute path).
 
-**3. When you spawn a worker**, after `hq spawn` succeeds, `update`:
+**3. When you spawn a worker**, after `hq spawn` succeeds, `hq ledger update`:
 
 ```json
 {
@@ -147,27 +177,28 @@ a new orchestrator, and its entry may already exist.
 ```
 
 Every worker's `--task` ends with the closing text in step 4 below. Its last
-sentence asks the worker for its session id.
+sentence asks `claude` and `agy` workers for their session id.
 
-**4. When a worker reports it is done**, `update` its entry with
+**4. When a worker reports it is done**, `hq ledger update` its entry with
 `session_id` (from its `session:` line), `"status": "done"`, `finished_at`,
 and the epic's `updated_at`. If a `claude` or `agy` worker's report has no
 `session:` line, ask for it with `hq send` before you record it. Other kinds
 (such as `gemini`) have no session id to echo: record them without one and do
 not ask.
 
-**5. When the work lands** (step 7 below), `update` `"status": "landed"`,
-`landed_at`, `landed_commits`, and `"landed": true` on each worker whose
-branch is now inside the feature branch.
+**5. When the work lands** (step 7 below), `hq ledger update`
+`"status": "landed"`, `landed_at`, `landed_commits`, and `"landed": true` on
+each worker whose branch is now inside the feature branch.
 
 **6. At cleanup** (step 8 below), for each worktree `hq cleanup --yes`
-removed, `update` that worker's `"worktree_exists": false`. The ledger then
-shows the command that recreates the worktree before reopening it.
+removed, `hq ledger update` that worker's `"worktree_exists": false`. The
+ledger then shows the command that recreates the worktree before reopening it.
 
 **7. When you put something to the user**, write it to the ledger in the same
 turn. This covers each numbered question and each action only the user can
 do: a merge, a deploy, a command only they run, a hands-on check. The user
-reads the open ones on the ledger page and answers in the chat. `update`:
+reads the open ones on the ledger page and answers in the chat.
+`hq ledger update <epic> - <<'JSON'`:
 
 ```json
 {
@@ -194,9 +225,10 @@ reads the open ones on the ledger page and answers in the chat. `update`:
   none, and `recommended` when you have no recommendation.
 - Write `text` so it stands alone, without the chat around it. Name the PR,
   branch, worker or command it is about.
-- When the user answers, in the same turn `update` that entry's `answer` (their
-  answer, in a few words), `answered_at` and `"status": "answered"`. An owner
-  action they report done gets `"status": "done"` instead.
+- When the user answers, in the same turn `hq ledger update` that entry's
+  `answer` (their answer, in a few words), `answered_at` and
+  `"status": "answered"`. An owner action they report done gets
+  `"status": "done"` instead.
 - An empty or unclear answer closes nothing. The entry stays `open`; ask again.
 - When you drop a question, set `"status": "dropped"`. When you replace it,
   also set `replaced_by` to the new id, and give the new one its own entry.
@@ -211,10 +243,9 @@ reads the open ones on the ledger page and answers in the chat. `update`:
   needs, then the rest; a deadline moves an item up.
 - A closed entry loses its priority: `"priority": {"__delete__": true}`.
 
-**If you do not have the `ArtifactData` tool,** do not skip the record.
-Append each write, the question writes included, as one JSON line —
-`{"doc_id": "...", "op": "set" | "update", "data": {...}}` — to
-`~/.hq/ledger-pending.jsonl`, and tell the user once, so it can be imported.
+If `hq ledger` cannot be reached (for example, in a restricted environment),
+append the same JSON line (`{"doc_id": "...", "op": "set" | "update", "data": {...}}`)
+directly to `~/.hq/ledger-pending.jsonl`; the ledger picks it up automatically.
 
 ## Running an epic
 

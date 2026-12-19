@@ -16,6 +16,7 @@ defmodule Hq.Application do
         {Registry, keys: :unique, name: Hq.Registry},
         Hq.SessionSup,
         Hq.Roster,
+        Hq.Ledger.Server,
         Hq.Control
       ] ++ mem_watch()
     else

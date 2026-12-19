@@ -1,0 +1,495 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#faf9f5;color:#141413}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style>
+<title>hq Epic Ledger</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a ledger. One row per epic, newest activity first; a row opens into
+   its orchestrator sessions and worker roster, each with a reopen command. */
+:root {
+  --paper: #f3f5f8;
+  --sheet: #ffffff;
+  --ink: #18202b;
+  --ink-2: #4a5566;
+  --rule: #dce2ea;
+  --rule-strong: #c4ccd8;
+  --accent: #2b5c8a;
+  --accent-tint: #e6eef6;
+  --run: #a2610c;
+  --run-tint: #fbf0de;
+  --done: #2c7a4b;
+  --done-tint: #e3f2e9;
+  --idle: #5d6878;
+  --idle-tint: #eceff3;
+  --code-bg: #f0f3f7;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-head: "IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0f141b; --sheet: #161d27; --ink: #e4e9f0; --ink-2: #9aa6b6;
+    --rule: #263142; --rule-strong: #34425a; --accent: #7fb0e0; --accent-tint: #1b2a3b;
+    --run: #e6a24a; --run-tint: #2e2312; --done: #6cc495; --done-tint: #13281d;
+    --idle: #9aa6b6; --idle-tint: #1e2632; --code-bg: #111821; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #0f141b; --sheet: #161d27; --ink: #e4e9f0; --ink-2: #9aa6b6;
+  --rule: #263142; --rule-strong: #34425a; --accent: #7fb0e0; --accent-tint: #1b2a3b;
+  --run: #e6a24a; --run-tint: #2e2312; --done: #6cc495; --done-tint: #13281d;
+  --idle: #9aa6b6; --idle-tint: #1e2632; --code-bg: #111821; color-scheme: dark;
+}
+
+body { background: var(--paper); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 1080px; margin: 0 auto; padding-inline: 20px; padding-block: 32px 64px; display: grid; gap: 24px; }
+@media (max-width: 480px) { .wrap { padding-inline: 16px; padding-block: 20px 48px; } }
+
+header { display: grid; gap: 6px; }
+h1 { font-family: var(--font-head); font-weight: 600; font-size: 30px; line-height: 1.1; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+.lede { color: var(--ink-2); margin: 0; max-width: 64ch; }
+.tally { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 6px; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.tally b { color: var(--ink); font-weight: 600; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.search { flex: 1 1 260px; min-width: 0; font: inherit; font-size: 14px; padding: 9px 12px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--sheet); color: var(--ink); }
+.search::placeholder { color: var(--ink-2); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--rule-strong); background: var(--sheet); color: var(--ink-2); cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--sheet); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.ledger { display: grid; gap: 10px; }
+.epic { background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--radius); }
+.epic[data-open="true"] { border-color: var(--rule-strong); }
+.epic-head { all: unset; box-sizing: border-box; width: 100%; cursor: pointer; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 20px; padding: 16px 18px; align-items: start; }
+.epic-head:hover .title { color: var(--accent); }
+.epic-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius); }
+.title { font-family: var(--font-head); font-weight: 600; font-size: 18px; line-height: 1.25; margin: 0; text-wrap: balance; }
+.ident { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 13px; color: var(--ink-2); }
+.mono { font-family: var(--font-mono); font-size: 12.5px; }
+.ident .mono { color: var(--ink); }
+.side { display: grid; justify-items: end; gap: 6px; text-align: right; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .epic-head { grid-template-columns: minmax(0, 1fr); }
+  .side { justify-items: start; text-align: left; }
+}
+
+.pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; padding: 3px 9px; border-radius: 999px; }
+.pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.pill.running { color: var(--run); background: var(--run-tint); }
+.pill.landed, .pill.done { color: var(--done); background: var(--done-tint); }
+.pill.ended { color: var(--idle); background: var(--idle-tint); }
+.tag { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--rule-strong); color: var(--ink-2); }
+
+.body { border-top: 1px solid var(--rule); padding: 16px 18px 20px; display: grid; gap: 20px; }
+.section-label { font-size: 11.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); margin: 0 0 8px; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; font-size: 13.5px; margin: 0; }
+.facts dt { color: var(--ink-2); }
+.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.summary { margin: 0; max-width: 72ch; }
+
+.sessions { display: grid; gap: 8px; }
+.resume { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.cmd { min-width: 0; font-family: var(--font-mono); font-size: 12.5px; background: var(--code-bg); border: 1px solid var(--rule); border-radius: 4px; padding: 7px 10px; overflow-x: auto; white-space: nowrap; user-select: all; color: var(--ink); }
+.copy { font: inherit; font-size: 12.5px; font-weight: 500; padding: 6px 12px; border-radius: 4px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; white-space: nowrap; }
+.copy:hover { background: var(--accent-tint); }
+.copy[data-done="true"] { background: var(--accent); color: var(--sheet); }
+.note { font-size: 12.5px; color: var(--ink-2); margin: 2px 0 0; }
+
+.roster { overflow-x: auto; border: 1px solid var(--rule); border-radius: var(--radius); }
+table { border-collapse: collapse; width: 100%; min-width: 760px; font-size: 13.5px; }
+th { text-align: left; font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-2); padding: 9px 12px; border-bottom: 1px solid var(--rule-strong); background: var(--code-bg); }
+td { padding: 10px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+td.when { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.bead-title { color: var(--ink-2); font-size: 12.5px; margin-top: 2px; max-width: 38ch; }
+.wname { font-family: var(--font-mono); font-size: 13px; font-weight: 500; }
+.wkind { margin-top: 4px; }
+td .resume { min-width: 290px; }
+
+.asks { border-top: 1px solid var(--rule); padding: 14px 18px 16px; display: grid; gap: 10px; }
+.asks .section-label { margin: 0; }
+.ask-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ask { background: var(--run-tint); border-radius: 4px; padding: 10px 12px; display: grid; gap: 4px; min-width: 0; }
+.asks-closed .ask { background: var(--code-bg); }
+.ask-top { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.ask-id { font-weight: 500; color: var(--ink); }
+.ask-prio { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; background: var(--run); color: var(--sheet); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ask-text { margin: 0; max-width: 72ch; overflow-wrap: anywhere; }
+.ask-rec { margin: 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.ask-rec b { font-weight: 600; }
+.ask .note { margin: 0; overflow-wrap: anywhere; }
+.asks-closed summary { cursor: pointer; font-size: 13px; color: var(--ink-2); padding: 4px 0; }
+.asks-closed[open] summary { margin-bottom: 8px; }
+
+.empty, .notice { background: var(--sheet); border: 1px dashed var(--rule-strong); border-radius: var(--radius); padding: 28px 22px; display: grid; gap: 8px; }
+.empty h2, .notice h2 { font-family: var(--font-head); font-size: 18px; margin: 0; }
+.empty p, .notice p { margin: 0; color: var(--ink-2); max-width: 66ch; }
+
+@media (prefers-reduced-motion: no-preference) { .copy, .chip, .title { transition: background-color .15s, color .15s; } }
+</style>
+</head><body>
+
+<div class="wrap">
+  <header>
+    <h1>hq Epic Ledger</h1>
+    <p class="lede">Every epic run through hq, with its orchestrator and workers. Each conversation keeps the command that reopens it, so you can pick up any run where it stopped.</p>
+    <div class="tally" id="tally" aria-live="polite"></div>
+  </header>
+
+  <div class="controls">
+    <input class="search" id="q" type="search" placeholder="Search epics, workers, branches, beads" aria-label="Search epics, workers, branches and beads">
+    <div class="chips" role="group" aria-label="Filter by status">
+      <button class="chip" data-f="all" aria-pressed="true">All</button>
+      <button class="chip" data-f="running" aria-pressed="false">Running</button>
+      <button class="chip" data-f="landed" aria-pressed="false">Landed</button>
+      <button class="chip" data-f="ended" aria-pressed="false">Ended</button>
+    </div>
+  </div>
+
+  <main class="ledger" id="ledger">
+    <div class="empty" id="loading">
+      <h2>Loading the ledger</h2>
+      <p>Epics appear here as orchestrators record themselves. An orchestrator adds its epic when it registers with <span class="mono">hq register</span>, then adds each worker as it spawns them.</p>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var state = { epics: [], q: "", filter: "all", open: {}, closedOpen: {} };
+  try { state.open = JSON.parse(localStorage.getItem("hq-ledger-open") || "{}") || {}; } catch (e) {}
+
+  var $ = function (id) { return document.getElementById(id); };
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function fmt(ts) {
+    if (!ts) return "—";
+    var d = new Date(ts);
+    if (isNaN(d)) return "—";
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  }
+  function fmtTime(ts) {
+    if (!ts) return "—";
+    var d = new Date(ts);
+    if (isNaN(d)) return "—";
+    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+  function shq(s) { return /^[A-Za-z0-9_\-./:@~+]+$/.test(s) ? s : "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+
+  // Resume CLI prefix per agent kind. Historical records without a kind were
+  // Claude Code sessions; kinds without session IDs (such as gemini) return null.
+  function resumePrefix(kind) {
+    if (!kind || kind === "claude") return "claude --resume ";
+    if (kind === "agy") return "agy --conversation ";
+    return null;
+  }
+
+  // The command that reopens a conversation. A worktree removed by cleanup is
+  // recreated first from its branch, which cleanup never deletes.
+  function resumeCmd(sid, cwd, opts) {
+    var prefix = resumePrefix(opts && opts.kind);
+    if (!prefix || !sid || !cwd) return null;
+    var cmd = "cd " + shq(cwd) + " && " + prefix + shq(sid);
+    if (opts && opts.removed && opts.branch && opts.repo) {
+      cmd = "git -C " + shq(opts.repo) + " worktree add " + shq(cwd) + " " + shq(opts.branch) + " && " + cmd;
+    }
+    return cmd;
+  }
+
+  function copyRow(cmd) {
+    var row = el("div", "resume");
+    var code = el("code", "cmd", cmd);
+    var btn = el("button", "copy", "Copy");
+    btn.type = "button";
+    btn.setAttribute("aria-label", "Copy the command that reopens this conversation");
+    btn.addEventListener("click", function () {
+      function done() { btn.textContent = "Copied"; btn.dataset.done = "true"; setTimeout(function () { btn.textContent = "Copy"; btn.dataset.done = ""; }, 1600); }
+      function fallback() { var r = document.createRange(); r.selectNodeContents(code); var s = getSelection(); s.removeAllRanges(); s.addRange(r); btn.textContent = "Selected — press ⌘C"; }
+      try { navigator.clipboard.writeText(cmd).then(done, fallback); } catch (e) { fallback(); }
+    });
+    row.append(code, btn);
+    return row;
+  }
+
+  function workersOf(e) {
+    var w = e.workers && typeof e.workers === "object" ? e.workers : {};
+    return Object.keys(w).map(function (k) { return Object.assign({ key: k }, w[k] || {}); })
+      .sort(function (a, b) { return String(a.spawned_at || "").localeCompare(String(b.spawned_at || "")); });
+  }
+  function sessionsOf(e) {
+    var s = e.sessions && typeof e.sessions === "object" ? e.sessions : {};
+    return Object.keys(s).map(function (id) { return Object.assign({ id: id }, s[id] || {}); })
+      .sort(function (a, b) { return String(a.started_at || "").localeCompare(String(b.started_at || "")); });
+  }
+  function statusOf(e) { return ["running", "landed", "ended"].indexOf(e.status) >= 0 ? e.status : "ended"; }
+
+  function matches(e) {
+    if (state.filter !== "all" && statusOf(e) !== state.filter) return false;
+    if (!state.q) return true;
+    var hay = [e.title, e.epic, e.orchestrator, e.feature_branch, e.summary];
+    workersOf(e).forEach(function (w) { hay.push(w.name, w.bead, w.bead_title, w.branch, w.kind); });
+    return hay.join(" ").toLowerCase().indexOf(state.q) >= 0;
+  }
+
+  function renderTally() {
+    var t = $("tally"); t.textContent = "";
+    var epics = state.epics.length, workers = 0, running = 0;
+    state.epics.forEach(function (e) { workers += workersOf(e).length; if (statusOf(e) === "running") running++; });
+    [[epics, epics === 1 ? "epic" : "epics"], [workers, workers === 1 ? "worker" : "workers"], [running, "running now"]].forEach(function (p) {
+      var s = el("span"); var b = el("b", null, String(p[0])); s.append(b, " " + p[1]); t.append(s);
+    });
+  }
+
+  // What waits on the user: open questions and owner actions first, with the
+  // recommended answer; the closed ones folded beneath.
+  function questionsOf(e) {
+    var q = e.questions && typeof e.questions === "object" ? e.questions : {};
+    return Object.keys(q).filter(function (k) { return q[k] && typeof q[k] === "object"; })
+      .map(function (k) { return Object.assign({ key: k }, q[k]); })
+      .sort(function (a, b) { return String(a.asked_at || "").localeCompare(String(b.asked_at || "")) || String(a.key).localeCompare(String(b.key), undefined, { numeric: true }); });
+  }
+  function isOpenAsk(q) { return !q.status || q.status === "open"; }
+  function prioOf(q) { return typeof q.priority === "number" && isFinite(q.priority) ? q.priority : null; }
+  // Open items by priority, 1 first; items with no priority after them, by asked_at (the sort is stable).
+  function byPriority(a, b) {
+    var pa = prioOf(a), pb = prioOf(b);
+    if (pa === pb) return 0;
+    if (pa === null) return 1;
+    if (pb === null) return -1;
+    return pa - pb;
+  }
+  function askItem(q) {
+    var li = el("li", "ask");
+    var top = el("div", "ask-top");
+    if (isOpenAsk(q) && prioOf(q) !== null) { var pr = el("span", "ask-prio", String(prioOf(q))); pr.title = "Priority " + prioOf(q); pr.setAttribute("aria-label", "Priority " + prioOf(q)); top.append(pr); }
+    top.append(el("span", "mono ask-id", String(q.id || q.key)));
+    top.append(el("span", "tag", q.kind === "owner_action" ? "your action" : "question"));
+    if (!isOpenAsk(q)) top.append(el("span", "tag", String(q.status)));
+    li.append(top);
+    li.append(el("p", "ask-text", q.text ? String(q.text) : "—"));
+    if (isOpenAsk(q)) {
+      if (Array.isArray(q.options) && q.options.length) li.append(el("p", "note", "Options: " + q.options.map(String).join(" / ")));
+      if (q.recommended != null && q.recommended !== "") { var r = el("p", "ask-rec"); r.append(el("b", null, "Recommended: "), String(q.recommended)); li.append(r); }
+      li.append(el("p", "note", "Asked " + fmtTime(q.asked_at)));
+    } else {
+      if (q.answer != null && q.answer !== "") { var a = el("p", "ask-rec"); a.append(el("b", null, "Answer: "), String(q.answer)); li.append(a); }
+      li.append(el("p", "note", "Asked " + fmtTime(q.asked_at) + (q.answered_at ? ", closed " + fmtTime(q.answered_at) : "") + (q.replaced_by ? ", replaced by " + String(q.replaced_by) : "")));
+    }
+    return li;
+  }
+  function renderAsks(e) {
+    var qs = questionsOf(e);
+    if (!qs.length) return null;
+    var open = qs.filter(isOpenAsk).sort(byPriority), closed = qs.filter(function (q) { return !isOpenAsk(q); }).reverse();
+    var sec = el("section", "asks");
+    sec.append(el("h3", "section-label", open.length ? "Open with you (" + open.length + ")" : "Nothing open with you"));
+    if (open.length) { var ol = el("ol", "ask-list"); open.forEach(function (q) { ol.append(askItem(q)); }); sec.append(ol); }
+    if (closed.length) {
+      var d = el("details", "asks-closed");
+      d.open = !!state.closedOpen[e.id];
+      d.addEventListener("toggle", function () { state.closedOpen[e.id] = d.open; });
+      d.append(el("summary", null, closed.length + " closed"));
+      var cl = el("ol", "ask-list"); closed.forEach(function (q) { cl.append(askItem(q)); }); d.append(cl);
+      sec.append(d);
+    }
+    return sec;
+  }
+
+  function renderEpic(e) {
+    var card = el("article", "epic");
+    var isOpen = !!state.open[e.id];
+    card.dataset.open = String(isOpen);
+    var ws = workersOf(e), ss = sessionsOf(e);
+
+    var head = el("button", "epic-head");
+    head.type = "button";
+    head.setAttribute("aria-expanded", String(isOpen));
+    var left = el("div");
+    left.append(el("h2", "title", e.title || e.epic || e.id));
+    var ident = el("div", "ident");
+    if (e.epic) ident.append(el("span", "mono", e.epic));
+    var orch = el("span"); orch.append("orchestrator "); orch.append(el("span", "mono", e.orchestrator || "not identified"));
+    ident.append(orch);
+    if (e.source === "reconstructed") ident.append(el("span", "tag", "reconstructed"));
+    left.append(ident);
+
+    var side = el("div", "side");
+    side.append(el("span", "pill " + statusOf(e), statusOf(e)));
+    side.append(el("span", null, fmt(e.started_at) + " → " + fmt(e.updated_at)));
+    side.append(el("span", null, ws.length + (ws.length === 1 ? " worker" : " workers")));
+    head.append(left, side);
+    head.addEventListener("click", function () {
+      state.open[e.id] = !state.open[e.id];
+      try { localStorage.setItem("hq-ledger-open", JSON.stringify(state.open)); } catch (err) {}
+      render();
+    });
+    card.append(head);
+    var asks = renderAsks(e);
+    if (asks) card.append(asks);
+
+    if (isOpen) {
+      var body = el("div", "body");
+
+      if (e.summary) { var sm = el("section"); sm.append(el("h3", "section-label", "Summary"), el("p", "summary", e.summary)); body.append(sm); }
+
+      var facts = el("dl", "facts");
+      function fact(k, v, mono) { if (!v) return; facts.append(el("dt", null, k)); var dd = el("dd", mono ? "mono" : null, v); facts.append(dd); }
+      fact("Feature branch", e.feature_branch, true);
+      fact("Feature worktree", e.feature_worktree, true);
+      fact("Repository", e.repo, true);
+      fact("Bead status", e.epic_status);
+      fact("Pull request", e.pr);
+      if (e.landed_at) fact("Landed", fmtTime(e.landed_at) + (e.landed_commits ? " · " + e.landed_commits + " commits" : ""));
+      if (facts.childNodes.length) { var fs = el("section"); fs.append(el("h3", "section-label", "Details"), facts); body.append(fs); }
+
+      var os = el("section");
+      os.append(el("h3", "section-label", ss.length > 1 ? "Orchestrator sessions" : "Orchestrator session"));
+      if (!ss.length) {
+        os.append(el("p", "note", "This orchestrator's conversation could not be identified. Its workers below can still be reopened."));
+      } else {
+        var list = el("div", "sessions");
+        ss.forEach(function (s) {
+          var cmd = resumeCmd(s.id, s.cwd, { kind: s.kind });
+          if (cmd) list.append(copyRow(cmd));
+          var n = el("p", "note", "Started " + fmtTime(s.started_at) + (s.last_active ? " · last active " + fmtTime(s.last_active) : "") + (s.kind ? " · " + s.kind : ""));
+          list.append(n);
+        });
+        os.append(list);
+      }
+      body.append(os);
+
+      var rs = el("section");
+      rs.append(el("h3", "section-label", "Workers"));
+      if (!ws.length) {
+        rs.append(el("p", "note", "No workers recorded yet."));
+      } else {
+        var wrap = el("div", "roster");
+        var tbl = el("table");
+        var thead = el("thead"); var hr = el("tr");
+        ["Worker", "Bead", "Branch", "Status", "Spawned", "Reopen"].forEach(function (h) { hr.append(el("th", null, h)); });
+        thead.append(hr); tbl.append(thead);
+        var tb = el("tbody");
+        ws.forEach(function (w) {
+          var tr = el("tr");
+          var wcell = el("td");
+          wcell.append(el("div", "wname", w.name || w.key));
+          if (w.kind && w.kind !== "claude") {
+            var kwrap = el("div", "wkind");
+            kwrap.append(el("span", "tag", w.kind));
+            wcell.append(kwrap);
+          }
+          tr.append(wcell);
+          var bead = el("td");
+          bead.append(el("div", "mono", w.bead || "—"));
+          if (w.bead_title) bead.append(el("div", "bead-title", w.bead_title));
+          tr.append(bead);
+          tr.append(el("td", "mono", w.branch || "—"));
+          var st = el("td");
+          var stat = w.status === "running" ? "running" : "done";
+          st.append(el("span", "pill " + stat, stat));
+          if (w.landed === true) { st.append(document.createTextNode(" ")); st.append(el("span", "tag", "landed")); }
+          tr.append(st);
+          tr.append(el("td", "when", fmt(w.spawned_at)));
+          var rc = el("td");
+          var cmd = resumeCmd(w.session_id, w.worktree, { kind: w.kind, removed: w.worktree_exists === false, branch: w.branch, repo: e.repo });
+          if (cmd) {
+            rc.append(copyRow(cmd));
+            if (w.worktree_exists === false) rc.append(el("p", "note", "Worktree was removed; this recreates it from its branch first."));
+          } else if (!resumePrefix(w.kind)) {
+            rc.append(el("span", "note", "No session ID (" + w.kind + ")"));
+          } else {
+            rc.append(el("span", "note", w.session_id ? "Working directory unknown" : "Session not recorded yet"));
+          }
+          tr.append(rc);
+          tb.append(tr);
+        });
+        tbl.append(tb); wrap.append(tbl); rs.append(wrap);
+      }
+      body.append(rs);
+      card.append(body);
+    }
+    return card;
+  }
+
+  function render() {
+    renderTally();
+    var root = $("ledger"); root.textContent = "";
+    if (!state.epics.length) {
+      var em = el("div", "empty");
+      em.append(el("h2", null, "No epics recorded yet"));
+      var p = el("p"); p.append("Orchestrators record themselves here. When one runs ", el("span", "mono", "hq register"), ", it adds its epic, then each worker as it spawns them.");
+      em.append(p); root.append(em); return;
+    }
+    var shown = state.epics.filter(matches);
+    if (!shown.length) {
+      var nm = el("div", "empty");
+      nm.append(el("h2", null, "No epics match"), el("p", null, "Try a different search, or switch the filter back to All."));
+      root.append(nm); return;
+    }
+    shown.forEach(function (e) { root.append(renderEpic(e)); });
+  }
+
+  $("q").addEventListener("input", function (ev) { state.q = ev.target.value.trim().toLowerCase(); render(); });
+  Array.prototype.forEach.call(document.querySelectorAll(".chip"), function (c) {
+    c.addEventListener("click", function () {
+      state.filter = c.dataset.f;
+      Array.prototype.forEach.call(document.querySelectorAll(".chip"), function (o) { o.setAttribute("aria-pressed", String(o === c)); });
+      render();
+    });
+  });
+
+  function unavailable(title, msg) {
+    var root = $("ledger"); root.textContent = "";
+    var n = el("div", "notice"); n.append(el("h2", null, title), el("p", null, msg)); root.append(n);
+  }
+
+  var loaded = false;
+  function applyEpics(epics) {
+    loaded = true;
+    state.epics = (Array.isArray(epics) ? epics : []).slice()
+      .sort(function (a, b) { return String(b.updated_at || b.started_at || "").localeCompare(String(a.updated_at || a.started_at || "")); });
+    render();
+  }
+
+  function fetchSnapshot() {
+    return fetch("/api/epics", { cache: "no-store" }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    }).then(function (payload) {
+      applyEpics(payload && payload.epics ? payload.epics : []);
+    });
+  }
+
+  if (typeof EventSource === "function") {
+    var es = new EventSource("/api/events");
+    es.addEventListener("snapshot", function (ev) {
+      try {
+        var payload = JSON.parse(ev.data);
+        applyEpics(payload && payload.epics ? payload.epics : []);
+      } catch (e) {}
+    });
+    es.addEventListener("error", function () {
+      if (!loaded) {
+        fetchSnapshot().catch(function () {
+          unavailable("The ledger server isn't answering", "Check that the hq daemon is running (hq ledger) and reload this page.");
+        });
+      }
+    });
+  } else {
+    fetchSnapshot().catch(function () {
+      unavailable("The ledger server isn't answering", "Check that the hq daemon is running (hq ledger) and reload this page.");
+    });
+    setInterval(function () { fetchSnapshot().catch(function () {}); }, 3000);
+  }
+})();
+</script>
+
+</body></html>

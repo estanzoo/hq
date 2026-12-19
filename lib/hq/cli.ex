@@ -30,6 +30,7 @@ defmodule Hq.CLI do
       ["daemon" | _] -> run_daemon()
       ["stop" | _] -> run_stop()
       ["restart" | _] -> run_restart()
+      ["ledger", "open"] -> run_ledger_open()
       _ -> run_verb(argv)
     end
   end
@@ -60,6 +61,37 @@ defmodule Hq.CLI do
 
   def parse(["mem" | rest]) do
     {:error, "mem: expected `hq mem` or `hq mem --notify`; got #{Enum.join(rest, " ")}"}
+  end
+
+  def parse(["ledger"]), do: {"ledger_url", %{}}
+  def parse(["ledger", "url"]), do: {"ledger_url", %{}}
+  def parse(["ledger", "open"]), do: {"ledger_open", %{}}
+  def parse(["ledger", "ls"]), do: {"ledger_ls", %{}}
+  def parse(["ledger", "ls", "--json"]), do: {"ledger_ls_json", %{}}
+  def parse(["ledger", "get", doc_id]), do: {"ledger_get", %{"doc_id" => doc_id}}
+
+  def parse(["ledger", op, doc_id, "--file", path]) when op in ["set", "update"] do
+    case File.read(path) do
+      {:ok, raw} -> parse_ledger_json(op, doc_id, raw)
+      {:error, reason} -> {:error, "ledger #{op}: could not read #{path}: #{inspect(reason)}"}
+    end
+  end
+
+  def parse(["ledger", op, doc_id, "-"]) when op in ["set", "update"] do
+    case IO.read(:stdio, :eof) do
+      raw when is_binary(raw) -> parse_ledger_json(op, doc_id, raw)
+      _ -> {:error, "ledger #{op}: expected a JSON object on stdin"}
+    end
+  end
+
+  def parse(["ledger", op, doc_id, raw]) when op in ["set", "update"] do
+    parse_ledger_json(op, doc_id, raw)
+  end
+
+  def parse(["ledger" | rest]) do
+    {:error,
+     "ledger: expected `hq ledger [open | url | ls [--json] | get <id> | set <id> <json|-|--file path> | update <id> <json|-|--file path>]`; " <>
+       "got #{Enum.join(rest, " ")}"}
   end
 
   def parse(["inbox"]), do: {"inbox", %{}}
@@ -203,6 +235,19 @@ defmodule Hq.CLI do
     end
   end
 
+  defp parse_ledger_json(op, doc_id, raw) do
+    case JSON.decode(raw) do
+      {:ok, data} when is_map(data) ->
+        {"ledger_#{op}", %{"doc_id" => doc_id, "data" => data}}
+
+      {:ok, _other} ->
+        {:error, "ledger #{op}: data must be a JSON object"}
+
+      {:error, _} ->
+        {:error, "ledger #{op}: invalid JSON"}
+    end
+  end
+
   # -- control socket -------------------------------------------------------
 
   @spec request(String.t(), map()) :: {:ok, map()} | {:error, map()}
@@ -288,7 +333,7 @@ defmodule Hq.CLI do
       # response line past ~9216 bytes (e.g. a large `hq inbox`) truncates
       # here, `JSON.decode` fails, and the caller sees a confusing
       # "bad_response" with mangled JSON on stderr instead of its answer.
-      [:binary, active: false, packet: :line, buffer: 1_000_000],
+      [:binary, active: false, packet: :line, buffer: 4_000_000],
       2_000
     )
   end
@@ -608,6 +653,32 @@ defmodule Hq.CLI do
     end
   end
 
+  defp run_ledger_open do
+    case request("ledger_url", %{}) do
+      {:ok, %{"url" => url}} ->
+        IO.puts(url)
+        open_url(url)
+        System.halt(0)
+
+      {:error, error} ->
+        IO.puts(:stderr, "hq: #{error["message"] || error["code"]}")
+        System.halt(1)
+    end
+  end
+
+  defp open_url(url) do
+    cmd =
+      case :os.type() do
+        {:unix, :darwin} -> "open"
+        _ -> "xdg-open"
+      end
+
+    case System.find_executable(cmd) do
+      nil -> :ok
+      exe -> System.cmd(exe, [url], stderr_to_stdout: true)
+    end
+  end
+
   # -- verbs ----------------------------------------------------------------
 
   defp run_daemon do
@@ -826,6 +897,27 @@ defmodule Hq.CLI do
 
   def render("cleanup", result), do: Hq.Cleanup.render(result)
   def render("mem", result), do: Hq.Mem.render(result)
+  def render("ledger_url", %{"url" => url}), do: url
+  def render("ledger_ls", %{"epics" => []}), do: "no epics recorded"
+
+  def render("ledger_ls", %{"epics" => epics}) do
+    Enum.map_join(epics, "\n", fn e ->
+      id = e["id"] || e["epic"] || "-"
+      status = e["status"] || "ended"
+      orch = e["orchestrator"] || "-"
+      open_q = count_open_questions(e["questions"])
+      title = elide_text(e["title"] || "", 50)
+
+      :io_lib.format("~-24ts ~-8ts open:~-3B ~-16ts ~ts", [id, status, open_q, orch, title])
+      |> to_string()
+      |> String.trim_trailing()
+    end)
+  end
+
+  def render("ledger_ls_json", result), do: JSON.encode!(result)
+  def render("ledger_get", %{"epic" => epic}), do: JSON.encode!(epic)
+  def render("ledger_set", %{"doc_id" => doc_id}), do: "ok: set #{doc_id}"
+  def render("ledger_update", %{"doc_id" => doc_id}), do: "ok: updated #{doc_id}"
 
   def render("mem_notify", result) do
     sent =
@@ -889,6 +981,21 @@ defmodule Hq.CLI do
     end
   end
 
+  defp count_open_questions(qs) when is_map(qs) do
+    Enum.count(qs, fn
+      {_k, v} when is_map(v) -> Map.get(v, "status") in [nil, "open"]
+      _ -> false
+    end)
+  end
+
+  defp count_open_questions(_), do: 0
+
+  defp elide_text(text, max) when is_binary(text) do
+    if String.length(text) <= max, do: text, else: String.slice(text, 0, max - 1) <> "…"
+  end
+
+  defp elide_text(_, _), do: ""
+
   defp usage(code) do
     IO.puts("""
     hq — message bus for coding agent sessions in Herdr panes
@@ -905,6 +1012,14 @@ defmodule Hq.CLI do
                                       (claude only)
       hq send <name> "<message>"      queue a message; delivered when idle
       hq ls                           live sessions, status, mailbox depth, parent
+      hq ledger                       print the local Epic Ledger URL (served by daemon)
+      hq ledger open                  open the local Epic Ledger in your browser
+      hq ledger ls [--json]           list recorded epics (status, open questions)
+      hq ledger get <id>              print one epic's merged JSON document
+      hq ledger set <id> <json|-|--file path>
+                                      replace an epic document in the local ledger
+      hq ledger update <id> <json|-|--file path>
+                                      deep-merge into an epic ({"__delete__": true} removes a key)
       hq mem                          memory of each worker and what it is for,
                                       the rest under "Not workers"
       hq mem --notify                 send the memory alert now, as a test
