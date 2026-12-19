@@ -105,6 +105,14 @@ hq spawn <name> [flags]         create a supervised agent
                                 agy); default $HQ_WORKER_SETTINGS (claude only)
 hq send <name> "<message>"      queue a message; delivered when idle
 hq ls                           live sessions, status, mailbox depth
+hq ledger                       print the local Epic Ledger URL (served by daemon)
+hq ledger open                  open the local Epic Ledger in your browser
+hq ledger ls [--json]           list recorded epics (status, open questions)
+hq ledger get <id>              print one epic's merged JSON document
+hq ledger set <id> <json|-|--file path>
+                                replace an epic document in the local ledger
+hq ledger update <id> <json|-|--file path>
+                                deep-merge into an epic ({"__delete__": true} removes a key)
 hq mem                          memory of each worker and what it is for
 hq mem --notify                 send the memory alert now, as a test
 hq inbox                        what is queued for this pane

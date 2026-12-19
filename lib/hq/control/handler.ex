@@ -30,6 +30,45 @@ defmodule Hq.Control.Handler do
   defp do_handle(%{"verb" => "mem"}), do: Hq.Mem.snapshot()
   defp do_handle(%{"verb" => "mem_notify"}), do: Hq.Mem.Watch.test_alert()
 
+  defp do_handle(%{"verb" => "ledger_url"}) do
+    case Hq.Ledger.Server.url() do
+      {:ok, url} ->
+        {:ok, %{"url" => url}}
+
+      {:error, :not_running} ->
+        {:error,
+         %{
+           "code" => "ledger_not_running",
+           "message" => "the ledger server is not running"
+         }}
+    end
+  end
+
+  defp do_handle(%{"verb" => "ledger_ls"}), do: {:ok, %{"epics" => Hq.Ledger.list()}}
+  defp do_handle(%{"verb" => "ledger_ls_json"}), do: {:ok, %{"epics" => Hq.Ledger.list()}}
+
+  defp do_handle(%{"verb" => "ledger_get", "args" => %{"doc_id" => doc_id}})
+       when is_binary(doc_id) do
+    case Hq.Ledger.get(doc_id) do
+      {:ok, epic} -> {:ok, %{"epic" => epic}}
+      :error -> {:error, %{"code" => "not_found", "message" => "no epic named #{doc_id}"}}
+    end
+  end
+
+  defp do_handle(%{"verb" => "ledger_set", "args" => %{"doc_id" => doc_id, "data" => data}}) do
+    case Hq.Ledger.append(doc_id, "set", data) do
+      {:ok, _epic} -> {:ok, %{"doc_id" => doc_id, "op" => "set"}}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp do_handle(%{"verb" => "ledger_update", "args" => %{"doc_id" => doc_id, "data" => data}}) do
+    case Hq.Ledger.append(doc_id, "update", data) do
+      {:ok, _epic} -> {:ok, %{"doc_id" => doc_id, "op" => "update"}}
+      {:error, _} = err -> err
+    end
+  end
+
   defp do_handle(%{"verb" => "send", "args" => %{"to" => to, "from" => from, "body" => body}}) do
     if Hq.Session.alive?(to) do
       :ok = Hq.Session.deliver(to, from, body)

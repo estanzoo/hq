@@ -72,7 +72,7 @@ defmodule Hq.Control do
           # and logs well past that; the real Herdr server accepts up to 60KB,
           # so this ceiling was ours alone. Accepted sockets inherit a listen
           # socket's options, so this one change covers every connection.
-          buffer: 1_000_000
+          buffer: 4_000_000
         ])
 
       my_pid = System.pid()
