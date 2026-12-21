@@ -77,7 +77,7 @@ The other fields:
 | `--acceptance-criteria` | The same list as `## Acceptance Criteria`. |
 | `--prerequisites` | `None`, or each thing that must be true first, with its owner: `<decision> (owner: the user)`. |
 | `--agent-context @ctx.json` | `{"where_to_start": "<files to read first>", "gates": "<commands>", "reports": "<reports of earlier beads, with paths>"}` |
-| Dependencies | Only when this bead reads the other bead's output, or both change the same files (section 5 of the skill). |
+| Dependencies | Only for a kind that section 3 of the skill names, and the description says which: reads its output, same files, or must land first. |
 
 ```bash
 br --db <db> create --type task --priority 2 --parent <epic id> \

@@ -118,9 +118,10 @@ epic that hq workers run, it is:
 - One feature branch and one PR for the whole epic.
 - Each child bead is one worker on its own branch and worktree. The orchestrator merges the
   branches into the feature branch.
-- Beads run at the same time unless a dependency orders them. Add a dependency only when a bead
-  reads another bead's output, or when two beads change the same files (below). A chain that
-  only puts commits in a sequence keeps one worker busy and the others waiting.
+- Beads run at the same time unless a dependency orders them. Add a dependency only for a kind
+  that section 3 names: the bead reads the other bead's output, both change the same files, or
+  the other must land first. A chain that only puts commits in a sequence keeps one worker busy
+  and the others waiting.
 
 A different plan (one session that builds the beads in order, or one PR per bead) is the user's
 decision. Use it only when the user or the project's memory says so, and write it in
